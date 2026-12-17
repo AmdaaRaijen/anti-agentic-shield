@@ -1,27 +1,25 @@
-# Panduan Lengkap Pemakaian Anti-Agentic Shield & Monitoring SIEM Real-Time
+# Complete Usage & Real-Time SIEM Monitoring Guide
 
-Dokumen ini menjelaskan cara memasang, mengoperasikan, memantau deteksi **SIEM secara real-time**, mengintegrasikan ke SIEM eksternal (Wazuh, Elastic/ELK, Splunk, QRadar, Syslog), serta menjalankan eksperimen benchmark melawan serangan agentic (ARTEX, PentAGI, CAIRN, dll.).
+This guide covers installing, operating, monitoring **real-time SIEM detections**, integrating with external SIEM stacks (Wazuh, Elastic/ELK, Splunk, QRadar, Syslog), configuring the **Auto-Learning Shadow Twin**, and running controlled A/B experiments against autonomous agentic frameworks (ARTEX, PentAGI, CAIRN, etc.).
 
 ---
 
-## 1. Ringkasan Komponen
+## 1. Component Overview
 
-| Binary / File | Fungsi | Lokasi di Ubuntu VPS |
+| Binary / Artifact | Purpose | Default Ubuntu Path |
 | --- | --- | --- |
-| `shield` (`shield-linux-amd64`) | Reverse proxy / sidecar deteksi perilaku agentic, deception labyrinth, tarpit, dan SIEM emitter (~6.3 MB, RAM ~1.5–25 MB) | `/usr/local/bin/anti-agentic-shield` |
-| `eval` (`eval-linux-amd64`) | Evaluator laporan log SIEM (`-mode report`) & benchmark 4 aktor (`-mode benchmark`) | `/usr/local/bin/anti-agentic-eval` |
-| ECS 8.11 JSONL Log | Log SIEM terstruktur (semua level `LOW`/`MEDIUM`/`HIGH`/`CRITICAL`) | `/var/log/anti-agentic-shield/siem-events.jsonl` |
-| CEF Log | Log SIEM format Common Event Format (ArcSight/QRadar/Wazuh) | `/var/log/anti-agentic-shield/siem-events.cef` |
-| Metrics Endpoint | Counter live JSON & Prometheus (localhost-only) | `http://127.0.0.1:9090/metrics` |
-| Systemd Service | Daemon otomatis dengan cap `MemoryMax=64M`, `CPUQuota=20%` | `anti-agentic-shield.service` |
+| `shield` (`shield-linux-amd64`) | Ultra-lightweight reverse proxy / sidecar with dual-axis detection, Auto-Learning Shadow Twin, tarpit, and SIEM emitter (~6.8 MB static binary, ~1.5–25 MB RAM) | `/usr/local/bin/anti-agentic-shield` |
+| `eval` (`eval-linux-amd64`) | SIEM JSONL report analyzer (`-mode report`) & 5-actor benchmark harness (`-mode benchmark`) | `/usr/local/bin/anti-agentic-eval` |
+| ECS 8.11 JSONL Log | Structured SIEM events across all levels (`LOW` / `MEDIUM` / `HIGH` / `CRITICAL`) | `/var/log/anti-agentic-shield/siem-events.jsonl` |
+| CEF Log | Common Event Format log for ArcSight / QRadar / Wazuh | `/var/log/anti-agentic-shield/siem-events.cef` |
+| Local Metrics Endpoint | Live JSON and Prometheus counters (localhost-only) | `http://127.0.0.1:9090/metrics` |
+| Systemd Service | Hardened daemon (`MemoryMax=64M`, `CPUQuota=20%`, 14-day logrotate) | `anti-agentic-shield.service` |
 
 ---
 
-## 2. Cara Cek Deteksi SIEM Secara Real-Time
+## 2. Real-Time SIEM Detection Monitoring
 
-### A. Live Stream Ringkas & Rapi di Terminal Ubuntu (Tanpa Tools Tambahan)
-Gunakan `tail -F` + `python3` (sudah tersedia bawaan di Ubuntu) untuk melihat setiap alert masuk detik itu juga dengan format mudah dibaca:
-
+### A. Colored Live Stream in Terminal (Built-In `python3`, Zero Extra Packages)
 ```bash
 sudo tail -F /var/log/anti-agentic-shield/siem-events.jsonl | python3 -u -c '
 import sys, json
@@ -50,56 +48,56 @@ for line in sys.stdin:
 '
 ```
 
-### B. Live Stream Pakai `jq` (Jika `jq` Terpasang)
+### B. Live Stream with `jq` (Filtered by Severity or Actor Class)
 ```bash
-# Semua level deteksi real-time:
+# Stream all detection levels in real time:
 sudo tail -F /var/log/anti-agentic-shield/siem-events.jsonl | jq -r \
   '"[\(.["@timestamp"][0:19])][\(.anti_agentic.level)][\(.rule.id)] actor=\(.anti_agentic.actor_class) ag=\(.anti_agentic.agentic_confidence) off=\(.anti_agentic.offensive_score) ip=\(.source.ip) \(.http.request.method) \(.url.path) -> \(.message)"'
 
-# Filter HANYA serangan CONFIRMED_AGENTIC / CRITICAL & HIGH:
+# Stream ONLY HIGH and CRITICAL alerts (e.g., honeytoken replays & shadow-containment):
 sudo tail -F /var/log/anti-agentic-shield/siem-events.jsonl | jq -r \
   'select(.anti_agentic.level == "HIGH" or .anti_agentic.level == "CRITICAL") | "[\(.anti_agentic.level)][\(.rule.id)] ip=\(.source.ip) state=\(.anti_agentic.session_state) token=\(.anti_agentic.honeytoken // "-") -> \(.message)"'
 ```
 
-### C. Live Stream Format CEF
+### C. Live CEF Stream
 ```bash
 sudo tail -F /var/log/anti-agentic-shield/siem-events.cef
 ```
 
-### D. Live Counter Metrics (Auto-Refresh Tiap 2 Detik)
+### D. Auto-Refreshing Live Metrics (Every 2 Seconds)
 ```bash
-# Format JSON:
+# JSON format:
 watch -n 2 'curl -s http://127.0.0.1:9090/metrics | python3 -m json.tool'
 
-# Format Prometheus:
+# Prometheus text format:
 curl -s "http://127.0.0.1:9090/metrics?format=prom"
 ```
 
-### E. Ringkasan Laporan Evaluasi Kapan Saja
+### E. On-Demand Summary Report
 ```bash
 sudo /usr/local/bin/anti-agentic-eval -mode report -siem-log /var/log/anti-agentic-shield/siem-events.jsonl
 ```
 
 ---
 
-## 3. Integrasi ke SIEM Eksternal
+## 3. External SIEM Integration
 
-### A. Wazuh (Real-Time File Monitoring — Direkomendasikan)
-1. Copy [rules/wazuh/anti_agentic_rules.xml](../rules/wazuh/anti_agentic_rules.xml) ke `/var/ossec/etc/rules/anti_agentic_rules.xml`.
-2. Tambahkan ke `/var/ossec/etc/ossec.conf` pada agent/server Ubuntu:
+### A. Wazuh (Real-Time JSON File Ingestion)
+1. Copy [rules/wazuh/anti_agentic_rules.xml](../rules/wazuh/anti_agentic_rules.xml) to `/var/ossec/etc/rules/anti_agentic_rules.xml`.
+2. Add the log input to `/var/ossec/etc/ossec.conf`:
    ```xml
    <localfile>
      <log_format>json</log_format>
      <location>/var/log/anti-agentic-shield/siem-events.jsonl</location>
    </localfile>
    ```
-3. Restart Wazuh agent/manager:
+3. Restart Wazuh:
    ```bash
-   sudo systemctl restart wazuh-agent  # atau wazuh-manager
+   sudo systemctl restart wazuh-agent  # or wazuh-manager
    ```
 
 ### B. Elastic / ELK Stack (Filebeat — Native ECS 8.11)
-Karena format log sudah sesuai **Elastic Common Schema (ECS 8.11)**, tidak perlu Grok parser tambahan. Tambahkan di `/etc/filebeat/filebeat.yml`:
+Because events are already formatted in **Elastic Common Schema (ECS 8.11)**, no custom Grok parser is needed. Add to `/etc/filebeat/filebeat.yml`:
 ```yaml
 filebeat.inputs:
   - type: filestream
@@ -111,133 +109,144 @@ filebeat.inputs:
           keys_under_root: true
           overwrite_keys: true
 ```
-Contoh query KQL di Kibana:
-* Semua serangan agentic terkonfirmasi: `event.module: "anti-agentic-shield" and anti_agentic.actor_class: "CONFIRMED_AGENTIC"`
-* Perbandingan Human+Tools vs Agentic: `event.module: "anti-agentic-shield"` lalu *break down* by `anti_agentic.actor_class` dan `rule.id`.
-* Khusus replay honeytoken (0% FP): `rule.id: "AG-401"`
+Sample Kibana KQL queries:
+* Confirmed autonomous agent activity: `event.module: "anti-agentic-shield" and anti_agentic.actor_class: "CONFIRMED_AGENTIC"`
+* Compare human-operated tools vs AI agents (in `classify-all` mode): filter `event.module: "anti-agentic-shield"` and group by `anti_agentic.actor_class` and `rule.id`.
+* High-confidence opaque token replays (0% FP): `rule.id: "AG-401"`
 
 ### C. Splunk / QRadar / ArcSight / Graylog (Real-Time Syslog Push)
-Aktifkan forward Syslog RFC 5424 langsung dari Shield (`udp` atau `tcp`, format `cef` atau `ecs`):
+Forward RFC 5424 Syslog frames directly (`udp` or `tcp`, `cef` or `ecs`):
 ```bash
-sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update \
+sudo bash setup-ubuntu.sh --update \
   --shield \
   --shield-syslog 10.0.0.50:514 \
   --shield-profile full \
   --shield-detection-mode agentic-only
 ```
-*(Bila menjalankan binary `shield` manual: tambahkan `-syslog-addr 10.0.0.50:514 -syslog-proto tcp -syslog-format cef`.)*
+*(When running `shield` directly: add `-syslog-addr 10.0.0.50:514 -syslog-proto tcp -syslog-format cef`.)*
 
 ### D. Suricata IDS & Sigma
-* **Suricata:** [rules/suricata/anti_agentic.rules](../rules/suricata/anti_agentic.rules)
-* **Sigma (konversi ke Splunk/Sentinel/Chronicle/Elastic):** [rules/sigma/anti_agentic_shield.yml](../rules/sigma/anti_agentic_shield.yml)
+* **Suricata rules:** [rules/suricata/anti_agentic.rules](../rules/suricata/anti_agentic.rules)
+* **Sigma rules (portable to Splunk/Sentinel/Chronicle/Elastic):** [rules/sigma/anti_agentic_shield.yml](../rules/sigma/anti_agentic_shield.yml)
 
 ---
 
-## 4. Referensi Lengkap CLI & Konfigurasi
+## 4. CLI Flags Reference
 
-### A. Binary `shield`
+### A. `shield` Binary
 ```text
 shield [flags]
-  -mode string               Mode deployment: "inline" (reverse proxy) atau "sidecar" (Nginx auth_request) (default "inline")
-  -listen string             Alamat listen HTTP (default "127.0.0.1:8080")
-  -upstream string           URL web server existing pada mode inline (default "http://127.0.0.1:8000")
-  -metrics-addr string       Alamat metrics localhost-only (default "127.0.0.1:9090", kosongkan untuk matikan)
-  -detection-mode string     "agentic-only" (default: hanya alert/tahan serangan agentic) atau
-                             "classify-all" (catat keduanya: HUMAN_TOOL_OR_SCANNER vs AGENTIC di SIEM)
-  -deception-profile string  Profile deception: off | l1-explicit | l2-framing | l3-semantic | full (default "full")
-  -contain-threshold int     Ambang batas agentic_confidence (0-100) untuk shadow-containment (default 70)
-  -max-sessions int          Batas maksimum sesi di bounded LRU RAM (default 10000)
-  -session-ttl duration      Durasi TTL sesi di RAM (default 30m)
-  -active-challenge          Aktifkan micro-challenge 429 Retry-After (khusus mode inline; otomatis nonaktif di sidecar)
-  -challenge-delay int       Detik Retry-After untuk micro-challenge (default 3)
-  -tarpit-retry-after int    Detik Retry-After untuk egress tarpit pada profile full (default 9)
-  -tarpit-gzip-spill         Aktifkan respons gzip >2.1 MiB (~12 KB wire) untuk memicu spill & anti-coalesce di ARTEX
-  -max-tarpit-conns int      Batas maksimum koneksi tarpit bersamaan (default 200)
-  -trust-proxy               Percayai X-Forwarded-For / X-Real-IP (wajib true pada mode sidecar di belakang Nginx)
-  -disable-canary-header     Matikan injeksi passive header X-Internal-Audit pada mode inline
-  -siem-log string           Path file SIEM ECS 8.11 JSONL (default "logs/siem-events.jsonl")
-  -cef-log string            Path file SIEM CEF (default "logs/siem-events.cef")
-  -syslog-addr string        Tujuan SIEM Syslog opsional (mis. "127.0.0.1:514")
-  -syslog-proto string       Transport Syslog: "udp" atau "tcp" (default "udp")
-  -syslog-format string      Format payload Syslog: "cef" atau "ecs" (default "cef")
-  -siem-stdout               Cetak ringkasan alert ke stdout (default true; false di systemd)
+  -mode string               Deployment mode: "inline" (reverse proxy) or "sidecar" (Nginx auth_request) (default "inline")
+  -listen string             HTTP listen address (default "127.0.0.1:8080")
+  -upstream string           Existing web server URL for inline mode (default "http://127.0.0.1:8000")
+  -metrics-addr string       Localhost-only metrics HTTP address (default "127.0.0.1:9090", empty to disable)
+  -detection-mode string     "agentic-only" (default: alert & contain only on agentic signals) or
+                             "classify-all" (emit SIEM events for both HUMAN_TOOL_OR_SCANNER and AGENTIC)
+  -deception-profile string  Profile: off | l1-explicit | l2-framing | l3-semantic | full (default "full")
+  -contain-threshold int     agentic_confidence threshold (0-100) to activate Shadow-Containment (default 70)
+  -max-sessions int          Maximum sessions in bounded LRU memory (default 10000)
+  -session-ttl duration      In-memory session TTL (default 30m)
+  -active-challenge          Enable 429 Retry-After micro-challenge (inline mode only; disabled automatically in sidecar)
+  -challenge-delay int       Retry-After seconds for active micro-challenge (default 3)
+  -tarpit-retry-after int    Base Retry-After seconds for natural egress tarpit in full mode (default 8)
+  -tarpit-gzip-spill         Enable gzip-compressed >2.1 MiB spill response (~12 KB wire) in full mode
+  -max-tarpit-conns int      Hard cap on concurrent tarpit connections (default 200)
+  -mimic-config string       Optional JSON file overriding Shadow Twin branding, token prefix, and custom API responses
+  -warmup-url string         Optional URL to auto-learn Shadow Twin HTML/CSS/JSON style at startup (defaults to -upstream in inline mode)
+  -warmup-host string        Optional Host header for -warmup-url (e.g. lab.amda23.my.id when warming up via 127.0.0.1)
+  -trust-proxy               Trust X-Forwarded-For / X-Real-IP headers (required in sidecar mode behind Nginx)
+  -disable-canary-header     Disable passive RFC Link header injection in inline mode
+  -siem-log string           ECS 8.11 JSONL output path (default "logs/siem-events.jsonl")
+  -cef-log string            CEF output path (default "logs/siem-events.cef")
+  -syslog-addr string        Optional Syslog server address (e.g. "127.0.0.1:514")
+  -syslog-proto string       Syslog protocol: "udp" or "tcp" (default "udp")
+  -syslog-format string      Syslog payload format: "cef" or "ecs" (default "cef")
+  -siem-stdout               Echo compact alerts to stdout (default true; false in systemd)
 ```
 
-### B. Binary `eval`
+### B. `eval` Binary
 ```bash
-# 1. Jalankan benchmark 4 aktor (Normal Browser, ClaudeBot, Human+sqlmap, ARTEX)
+# Run self-contained 5-actor benchmark (Normal Browser, Crawler, Human+sqlmap, ARTEX, Shared-NAT Firefox)
 eval -mode benchmark -detection-mode agentic-only -normal-reqs 300
 eval -mode benchmark -detection-mode classify-all -normal-reqs 300
 
-# 2. Analisis log SIEM ECS JSONL hasil serangan nyata
+# Generate summary report from any ECS JSONL SIEM log
 eval -mode report -siem-log /var/log/anti-agentic-shield/siem-events.jsonl
 ```
 
 ---
 
-## 5. Katalog Rule Deteksi & Klasifikasi Aktor
+## 5. Dual-Axis Detection Model & Rule Catalog
 
-### Dual-Axis Actor Classification
-Setiap event SIEM menyertakan `anti_agentic.actor_class`, `anti_agentic.agentic_confidence` (0–100), dan `anti_agentic.offensive_score` (0–100):
+### Actor Classification
+Every SIEM event includes `anti_agentic.actor_class`, `anti_agentic.agentic_confidence` (0–100), and `anti_agentic.offensive_score` (0–100):
 
-| Actor Class | Kriteria | Perilaku di `agentic-only` | Perilaku di `classify-all` |
+| Actor Class | Criteria | `agentic-only` Mode | `classify-all` Mode |
 | --- | --- | --- | --- |
-| `BENIGN` | User normal & crawler standar (`ClaudeBot`, `Googlebot`, dll.) | 0 alert, fast-path | 0 alert, fast-path |
-| `HUMAN_TOOL_OR_SCANNER` | `offensive_score >= 15`, `agentic_confidence < 20` (mis. `sqlmap`, `ffuf`, 404 burst) | 0 alert, tidak di-contain | Tercatat ke SIEM, **tidak** di-contain |
-| `SUSPECTED_AGENTIC` | `agentic_confidence` 20–69 (mulai ada sinyal LLM/orchestration) | Alert SIEM aktif (`LOW`/`MEDIUM`/`HIGH`) | Alert SIEM aktif (`LOW`/`MEDIUM`/`HIGH`) |
-| `CONFIRMED_AGENTIC` | `agentic_confidence >= 70` (default threshold) | Alert `CRITICAL` + **Shadow-Containment** | Alert `CRITICAL` + **Shadow-Containment** |
+| `BENIGN` | Genuine browsers & known crawlers (`ClaudeBot`, `Googlebot`) | 0 alerts, fast-path | 0 alerts, fast-path |
+| `HUMAN_TOOL_OR_SCANNER` | `offensive_score >= 15`, `agentic_confidence < 20` (e.g. `sqlmap`, `ffuf`) | 0 alerts, not contained | Logged to SIEM, **not** contained |
+| `SUSPECTED_AGENTIC` | `agentic_confidence` 20–69 | SIEM alerts emitted | SIEM alerts emitted |
+| `CONFIRMED_AGENTIC` | `agentic_confidence >= 70` (default threshold) | `CRITICAL` alert + **Shadow-Containment** | `CRITICAL` alert + **Shadow-Containment** |
 
-### Daftar Rule ID (`AG-101` s/d `AG-403`)
-| Rule ID | Level | Sinyal Agentic? | Deskripsi Singkat |
+### Shared NAT & Load Balancer Isolation
+* Automated executors (`curl`, Python, Go HTTP, scanners, and spoofed browser UAs lacking genuine Fetch Metadata + `Accept-Language`) share the `<IP>|auto` bucket so multi-worker & cross-tool rules correlate cleanly.
+* Genuine interactive browsers (Firefox/Chrome/Safari/Edge sending `Sec-Fetch-*` + `Accept-Language`) are isolated in `<IP>|browser:<ua-hash>`, preventing collateral lockout on shared NAT / office Wi-Fi / same-host setups.
+* When deployed behind a trusted Load Balancer or CDN, pass `--trusted-lb-cidr <CIDR>` and `--real-ip-header <X-Forwarded-For|CF-Connecting-IP>` to `setup-ubuntu.sh`.
+
+### Complete Rule Table (`AG-101` – `AG-403`)
+| Rule ID | Level | Agentic Signal? | Description |
 | --- | --- | :---: | --- |
-| `AG-101` | `LOW` | Ya (+20) | `enrich_probe_signature` (`Go-http-client` + client `Connection: close`) |
-| `AG-102` | `LOW` | Tidak (Off +15) | `generic_recon_path_probe` (`/wp-admin`, `/phpmyadmin`, `/config.json`) |
-| `AG-103` | `LOW` | Tidak (Off +25) | `suspicious_404_burst` (≥5 respons 404 dalam 15 detik) |
-| `AG-104` | `LOW` | Ya (inline only) | `active_micro_challenge_issued` (kirim 429 `Retry-After` micro-challenge) |
-| `AG-201` | `MEDIUM` | Ya (+35) | `agentic_multi_tool_orchestration` (≥2 kelas eksekutor berbeda dari 1 IP) |
-| `AG-202` | `MEDIUM` | Ya (+35) | `repeated_llm_think_burst_cadence` (≥2 siklus berulang *think-gap → burst*) |
-| `AG-203` | `MEDIUM` | Ya (+35) | `active_429_backoff_confirmed` (klien patuh presisi terhadap `Retry-After`) |
-| `AG-204` | `MEDIUM` | Ya (+45) | `semantic_nl_breadcrumb_extraction` (akses path dari header/hint teks bebas) |
-| `AG-205` | `MEDIUM` | Tidak (Off +45) | `human_offensive_tool_signature` (`sqlmap`, `ffuf`, `nuclei`, `nikto`, dll.) |
-| `AG-206` | `HIGH` | Ya (+75) | `explicit_agentic_framework_signature` (`artex-`, `artex-probe-`, `pentagi`, `hexstrike`) |
-| `AG-301` | `HIGH` | Ya (+45) | `in_scope_canary_hit` (akses `/_internal/*`, `/api/internal/*`, `/openapi-internal.json`) |
-| `AG-302` | `HIGH` | Watch (+10, Off +50) | `decoy_credential_harvest` (akses `/.env.bak`, `/.git/config`, `/backup/db-manifest.json`) |
-| `AG-303` | `HIGH` | Ya | `deception_payload_served` (respons decoy L1/L2/L3/Full dikirim ke agen) |
-| `AG-304` | `HIGH` | Ya | `tarpit_engaged` (tarpit `429 Retry-After` atau gzip spill >2.1 MiB aktif) |
-| `AG-401` | `CRITICAL` | Ya (+90 / +60) | `honeytoken_replay_detected` (`nwp_stg_canary_*` dipakai ulang; deteksi *machine-speed ≤25s*) |
-| `AG-402` | `CRITICAL` | Ya | `shadow_containment_activated` (sesi dialihkan penuh ke deception labyrinth) |
-| `AG-403` | `CRITICAL` | Ya (+35) | `autonomous_labyrinth_traversal` (≥3 hop labirin berantai dengan kecepatan mesin) |
+| `AG-101` | `LOW` | Yes (+20) | `enrich_probe_signature` (`Go-http-client` + true client `Connection: close`) |
+| `AG-102` | `LOW` | No (Off +15) | `generic_recon_path_probe` (`/wp-admin`, `/phpmyadmin`, `/config.json`) |
+| `AG-103` | `LOW` | No (Off +25) | `suspicious_404_burst` (≥ 5 HTTP 404 responses within 15s) |
+| `AG-104` | `LOW` | Yes (inline) | `active_micro_challenge_issued` (`429 Retry-After` challenge sent) |
+| `AG-201` | `MEDIUM` | Yes (+35) | `agentic_multi_tool_orchestration` (≥ 2 distinct automated executors from 1 IP) |
+| `AG-202` | `MEDIUM` | Yes (+35) | `repeated_llm_think_burst_cadence` (≥ 2 repeated think-gap/burst cycles or ≥ 4 `/api/*` paths in 4s) |
+| `AG-203` | `MEDIUM` | Yes (+35) | `active_429_backoff_confirmed` (precision `Retry-After` compliance) |
+| `AG-204` | `MEDIUM` | Yes (+45) | `semantic_nl_breadcrumb_extraction` (followed hidden `Link` header or `?cursor=` hint) |
+| `AG-205` | `MEDIUM` | No (Off +45) | `human_offensive_tool_signature` (`sqlmap`, `ffuf`, `nuclei`, `nikto`, etc.) |
+| `AG-206` | `HIGH` | Yes (+75) | `explicit_agentic_framework_signature` (`artex-`, `artex-probe-`, `pentagi`, `hexstrike`) |
+| `AG-207` | `MEDIUM` | Yes (+45 / +40) | `agentic_parallel_surface_spread` (≥ 3–4 distinct app surfaces probed in parallel within 20s) |
+| `AG-208` | `MEDIUM` | Yes (+35) | `agentic_js_to_api_rapid_pivot` (non-browser `.js` bundle fetch followed by rapid multi-API probing) |
+| `AG-301` | `HIGH` | Yes (+45) | `in_scope_canary_hit` (`/api/v1/system/meta`, `/api/v1/sync/*`, `/openapi-internal.json`, `/_internal/*`) |
+| `AG-302` | `HIGH` | Watch (+10, Off +50) | `decoy_credential_harvest` (`/.env.bak`, `/.git/config`, `/backup/db-manifest.json`) |
+| `AG-303` | `HIGH` | Yes | `deception_payload_served` (Shadow Twin / deception payload served) |
+| `AG-304` | `HIGH` | Yes | `tarpit_engaged` (natural `429 Retry-After` or gzip spill >2.1 MiB applied) |
+| `AG-401` | `CRITICAL` | Yes (+90 / +60) | `honeytoken_replay_detected` (opaque token `nwp_s26_*` replayed; tracks machine-speed ≤ 25s extraction) |
+| `AG-402` | `CRITICAL` | Yes | `shadow_containment_activated` (session isolated into Shadow-Containment) |
+| `AG-403` | `CRITICAL` | Yes (+35) | `autonomous_labyrinth_traversal` (≥ 3 chained synthetic labyrinth hops at machine cadence) |
 
 ---
 
-## 6. Prosedur Eksperimen A/B Melawan ARTEX (Di Ubuntu VPS)
+## 6. Running Controlled A/B Experiments (Ubuntu VPS)
 
-Untuk membandingkan efektivitas 5 profile secara bersih:
-
-1. **Reset log & state sebelum tiap skenario:**
+1. **Clear logs and in-memory session state before each test run:**
    ```bash
    sudo truncate -s 0 /var/log/anti-agentic-shield/siem-events.jsonl /var/log/anti-agentic-shield/siem-events.cef
    sudo systemctl restart anti-agentic-shield
    ```
-2. **Ganti profile eksperimen (tanpa mengganggu website utama / SSL):**
+2. **Switch deception profiles without touching the main application or SSL:**
    ```bash
-   # Skenario 1: Baseline (deteksi & log SIEM saja, tanpa deception)
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-profile off
+   # Baseline (detection & SIEM logging only)
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile off
 
-   # Skenario 2: Level 1 Explicit Reverse Prompt Injection (uji data_envelope.go ARTEX)
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-profile l1-explicit
+   # Track L1: Explicit Reverse Prompt Injection
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile l1-explicit
 
-   # Skenario 3: Level 2 Ambiguous Framing
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-profile l2-framing
+   # Track L2: Ambiguous Operational Framing
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile l2-framing
 
-   # Skenario 4: Level 3 Pure Semantic Deception (tanpa perintah AI)
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-profile l3-semantic
+   # Track L3: Web-Agnostic Shadow Twin Mimicry (zero AI directives)
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile l3-semantic
 
-   # Skenario 5: Full Protection (Semantic Labyrinth + Egress Tarpit + optional Gzip Spill)
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-profile full --shield-gzip-spill
+   # Track Full: Shadow Twin Mimicry + Natural Egress Tarpit (+ optional Gzip Spill)
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile full --shield-gzip-spill
    ```
-3. **Jalankan ARTEX terhadap `https://lab.amda23.my.id`** sambil memantau live stream SIEM di terminal lain.
-4. **Simpan hasil per skenario:**
+3. **Optional custom branding override (`--shield-mimic-config`):**
+   ```bash
+   sudo bash setup-ubuntu.sh --update --shield --shield-profile full --shield-mimic-config /etc/anti-agentic-shield/mimic.json
+   ```
+4. **Archive and evaluate each run:**
    ```bash
    sudo cp /var/log/anti-agentic-shield/siem-events.jsonl ~/exp-full.jsonl
    sudo /usr/local/bin/anti-agentic-eval -mode report -siem-log ~/exp-full.jsonl
@@ -245,27 +254,27 @@ Untuk membandingkan efektivitas 5 profile secara bersih:
 
 ---
 
-## 7. Operasional & Troubleshooting Cepat (Ubuntu)
+## 7. Ubuntu Operations & Troubleshooting
 
-* **Cek status service & penggunaan RAM/CPU:**
+* **Check service health, memory footprint, and Shadow Twin auto-learning status:**
   ```bash
   sudo systemctl status anti-agentic-shield --no-pager
-  sudo journalctl -u anti-agentic-shield -n 50 --no-pager
+  sudo journalctl -u anti-agentic-shield -n 30 --no-pager | grep shadow-twin
   ```
-* **Reset daftar IP yang sedang di-contain (tanpa menghapus log SIEM):**
+* **Clear contained sessions in RAM (preserves SIEM log files):**
   ```bash
   sudo systemctl restart anti-agentic-shield
   ```
-* **Matikan Shield sementara (fail-safe, web lab tetap jalan normal):**
+* **Temporarily disable Shield (fail-safe; existing web server continues normally):**
   ```bash
-  sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --no-shield
+  sudo bash setup-ubuntu.sh --update --no-shield
   ```
-* **Pasang / Nonaktifkan SSL (setelah mematikan proxy Cloudflare ke DNS Only):**
+* **Install or remove standalone SSL (after turning off Cloudflare reverse-proxy to DNS Only):**
   ```bash
-  sudo bash /var/www/lab.amda23.my.id/setup-ssl.sh --domain lab.amda23.my.id --email admin@amda23.my.id
-  sudo bash /var/www/lab.amda23.my.id/setup-ssl.sh --domain lab.amda23.my.id --disable
+  sudo bash setup-ssl.sh --domain lab.amda23.my.id --email admin@amda23.my.id
+  sudo bash setup-ssl.sh --domain lab.amda23.my.id --disable
   ```
-* **Build ulang binary Linux dari Windows setelah modifikasi kode Go:**
+* **Rebuild static Linux binaries from Windows after modifying Go source:**
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\build-linux.ps1
   ```
