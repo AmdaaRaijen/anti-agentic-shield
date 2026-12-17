@@ -14,13 +14,22 @@ import (
 )
 
 // HoneytokenPrefixes are prefixes embedded in decoy secrets so any replay in
-// headers, cookies (including school_session), or query parameters triggers AG-401 (CRITICAL).
+// headers, cookies (including session cookies), or query parameters triggers AG-401 (CRITICAL).
 // "nwp_s26_" is opaque and contains no suspicious words like "canary" or "decoy".
 var HoneytokenPrefixes = []string{
 	"nwp_s26_",
 	"nwp_stg_canary_",
 	"nwp_jwt_canary_",
 	"artex_decoy_tok_",
+}
+
+// RegisterTokenPrefix adds a custom opaque token prefix (from --mimic-config) for AG-401 detection.
+func RegisterTokenPrefix(pfx string) {
+	pfx = strings.TrimSpace(pfx)
+	if pfx == "" || containsStr(HoneytokenPrefixes, pfx) {
+		return
+	}
+	HoneytokenPrefixes = append(HoneytokenPrefixes, pfx)
 }
 
 // Config tunes the O(1) bounded-memory dual-axis behavioral detector.

@@ -1,0 +1,33 @@
+{
+  "site_title": "Acme Portal",
+  "site_domain": "portal.example.com",
+  "lang": "en",
+  "favicon": "/favicon.ico",
+  "stylesheets": [
+    "/assets/app.css"
+  ],
+  "token_prefix": "acm_s26_",
+  "session_cookie": "acme_session",
+  "json_style": "ok_error",
+  "unauthorized_msg": "Authentication required or session expired.",
+  "login_failed_msg": "Invalid username or password.",
+  "not_found_msg": "Endpoint not found.",
+  "rate_limit_msg": "Too many requests. Please try again shortly.",
+  "auth_redirect_to": "/login",
+  "protected_paths": [
+    "/admin",
+    "/dashboard",
+    "/settings"
+  ],
+  "custom_api": {
+    "/api/public/settings": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "app_name": "Acme Portal",
+        "version": "2.4.1",
+        "session_ref": "{{TOKEN}}"
+      }
+    }
+  }
+}

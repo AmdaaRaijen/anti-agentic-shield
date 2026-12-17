@@ -43,13 +43,14 @@ Instead of using a single flat threshold, the detector tracks **two independent 
 
 ---
 
-## 3. Transparent Shadow-Containment & Domain Mimicry
+## 3. Transparent Shadow-Containment & Auto-Learning Shadow Twin
 
 Once a client's `agentic_confidence` reaches the containment threshold (default `70`):
 
-* Nginx transparently routes subsequent requests from that IP to the Shield's built-in **Deception Engine** (`@shield_deception`).
+* Nginx transparently routes subsequent requests from that automated bucket to the Shield's built-in **Deception Engine** (`@shield_deception`).
 * **Real application load drops to zero** for that session—requests no longer reach the real backend or database.
-* The deception engine responds with **domain-consistent HTML and JSON** matching the look, language, and response structure of the real application, combined with natural rate-limiting (`429 Retry-After`) and deterministic pagination paths so the automated loop stays isolated.
+* **Web-Agnostic Auto-Learning Shadow Twin:** At startup, Shield performs a single lightweight warmup against the protected web server (`-warmup-url`) to automatically learn its `<title>`, language (`lang`), CSS stylesheets, sanitized HTML shells (scripts stripped, visual layout preserved, opaque tokens embedded), session cookie name, and JSON error convention (`{"ok":false,"error":...}` / `{"detail":...}` / `{"status":"error","message":...}`). Optional manual overrides are also supported via `--mimic-config`.
+* As a result, Shadow-Containment adapts automatically to **any web application** without hardcoding site-specific templates.
 
 ---
 

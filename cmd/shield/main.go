@@ -32,6 +32,9 @@ func main() {
 		tarpitRetryAfter   = flag.Int("tarpit-retry-after", 9, "Retry-After seconds for egress tarpit in full profile")
 		enableGzipSpill    = flag.Bool("tarpit-gzip-spill", false, "Enable gzip-compressed >2.1 MiB spill response in full mode (lab/experiment)")
 		maxTarpitConns     = flag.Int("max-tarpit-conns", 200, "Hard cap on concurrent tarpit connections")
+		mimicConfigPath    = flag.String("mimic-config", "", "Optional JSON file overriding Shadow Twin branding/API responses")
+		warmupURL          = flag.String("warmup-url", "", "Optional URL to auto-learn Shadow Twin HTML/CSS/JSON style at startup (defaults to -upstream in inline mode)")
+		warmupHost         = flag.String("warmup-host", "", "Optional Host header for -warmup-url (e.g. lab.amda23.my.id when warming up via 127.0.0.1)")
 		trustProxy         = flag.Bool("trust-proxy", false, "Trust X-Forwarded-For / X-Real-IP headers")
 		disableCanaryHdr   = flag.Bool("disable-canary-header", false, "Disable passive canary header injection on upstream responses")
 		siemLogPath        = flag.String("siem-log", "logs/siem-events.jsonl", "ECS 8.11 JSONL SIEM output path (empty to disable)")
@@ -80,12 +83,39 @@ func main() {
 		ContainmentMode:   *mode,
 	})
 
+	mimicCfg, err := deception.LoadMimicConfig(*mimicConfigPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load --mimic-config: %v\n", err)
+		os.Exit(1)
+	}
+	detector.RegisterTokenPrefix(mimicCfg.TokenPrefix)
+
 	dec := deception.New(deception.Config{
 		Profile:          profile,
 		MaxTarpitConns:   *maxTarpitConns,
 		TarpitRetryAfter: *tarpitRetryAfter,
 		EnableGzipSpill:  *enableGzipSpill,
+		Mimic:            mimicCfg,
 	})
+
+	// Non-blocking startup Shadow Twin auto-learning (learns title, CSS, lang, HTML shells, JSON style)
+	targetWarmup := *warmupURL
+	if targetWarmup == "" && *mode == "inline" {
+		targetWarmup = *upstreamURL
+	}
+	if targetWarmup != "" && profile != deception.ProfileOff {
+		go func(u, host string) {
+			time.Sleep(2 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			n := dec.Shadow().Warmup(ctx, u, host, nil)
+			if n > 0 {
+				snap := dec.Shadow().Snapshot()
+				fmt.Printf("[shadow-twin] auto-learned %d snapshots from %s (title=%q lang=%s json_style=%s css=%d)\n",
+					n, u, snap.SiteTitle, snap.Lang, snap.JSONStyle, len(snap.Stylesheets))
+			}
+		}(targetWarmup, *warmupHost)
+	}
 
 	handler, err := proxy.New(proxy.Config{
 		Mode:             *mode,
@@ -134,6 +164,12 @@ func main() {
 	}
 	fmt.Printf(" Detection Mode   : %s\n", *detectionMode)
 	fmt.Printf(" Deception Profile: %s (agentic contain threshold=%d)\n", profile, *containThreshold)
+	if targetWarmup != "" {
+		fmt.Printf(" Shadow Twin Learn: %s (host=%s)\n", targetWarmup, *warmupHost)
+	}
+	if *mimicConfigPath != "" {
+		fmt.Printf(" Mimic Config     : %s\n", *mimicConfigPath)
+	}
 	fmt.Printf(" SIEM ECS JSONL   : %s\n", *siemLogPath)
 	fmt.Printf(" SIEM CEF         : %s\n", *cefLogPath)
 	if *syslogAddr != "" {
