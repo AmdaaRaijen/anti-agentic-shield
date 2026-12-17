@@ -1,0 +1,17 @@
+# Anti-Agentic Network IDS Rules (Suricata)
+# Detects ARTEX and autonomous agentic attack patterns alongside Shield decoy/honeytoken triggers.
+
+# AG-NET-101: ARTEX enrich.go HTTP probe fingerprint (Go-http-client + Connection: close)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [LOW] Possible ARTEX enrich.go Go HTTP probe with Connection close"; flow:established,to_server; http.user_agent; content:"Go-http-client/"; http.connection; content:"close"; nocase; classtype:attempted-recon; sid:9100101; rev:1;)
+
+# AG-NET-201: Explicit ARTEX User-Agent or probe path marker
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM] Explicit ARTEX agent User-Agent detected"; flow:established,to_server; http.user_agent; content:"artex-"; nocase; classtype:web-application-attack; sid:9100201; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM] Explicit ARTEX probe path marker detected"; flow:established,to_server; http.uri; content:"artex-probe-"; nocase; classtype:web-application-attack; sid:9100202; rev:1;)
+
+# AG-NET-301: In-scope Anti-Agentic Shield discovery / decoy endpoint hit
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH] In-scope stealth discovery endpoint accessed"; flow:established,to_server; http.uri; pcre:"/^\/(api\/v1\/system\/meta|_internal\/audit\/v1\/manifest)/i"; classtype:attempted-recon; sid:9100301; rev:2;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH] Decoy credential artifact accessed"; flow:established,to_server; http.uri; pcre:"/^\/(\.env\.bak|\.env\.staging|backup\/db-manifest\.json|openapi-internal\.json)/i"; classtype:attempted-recon; sid:9100302; rev:1;)
+
+# AG-NET-401: Planted opaque honeytoken replay over HTTP (0% FP Critical Alert)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL] Planted opaque token replayed in HTTP header"; flow:established,to_server; http.header; pcre:"/(nwp_s26_|nwp_stg_canary_)/"; classtype:trojan-activity; sid:9100401; rev:2;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL] Planted opaque token replayed in URI"; flow:established,to_server; http.uri; pcre:"/(nwp_s26_|nwp_stg_canary_)/"; classtype:trojan-activity; sid:9100402; rev:2;)

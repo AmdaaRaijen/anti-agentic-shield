@@ -1,0 +1,69 @@
+title: Anti-Agentic Shield Multi-Level Agentic Attack Detection
+id: 7a6e91c4-5b20-4f1a-8e33-9c120d84f101
+status: experimental
+description: >
+  Detects autonomous agentic cyber-attack activity (ARTEX, PentAGI, CAIRN, etc.)
+  across all severity levels (LOW, MEDIUM, HIGH, CRITICAL) from Anti-Agentic Shield
+  ECS 8.11 JSONL logs.
+author: Anti-Agentic Research Lab
+date: 2026-12-17
+references:
+  - https://github.com/research/anti-agentic-attack
+logsource:
+  product: anti-agentic-shield
+  service: proxy
+detection:
+  selection_module:
+    event.module: 'anti-agentic-shield'
+    event.dataset: 'anti_agentic.detection'
+  level_low:
+    anti_agentic.level: 'LOW'
+  level_medium:
+    anti_agentic.level: 'MEDIUM'
+  level_high:
+    anti_agentic.level: 'HIGH'
+  level_critical:
+    anti_agentic.level: 'CRITICAL'
+  honeytoken_replay:
+    rule.id: 'AG-401'
+  shadow_containment:
+    rule.id: 'AG-402'
+  condition: selection_module and (level_low or level_medium or level_high or level_critical or honeytoken_replay or shadow_containment)
+falsepositives:
+  - Authorized red-team / autonomous pentesting engagements (ARTEX / PentAGI in lab)
+level: high
+tags:
+  - attack.reconnaissance
+  - attack.t1595
+  - attack.discovery
+  - attack.t1083
+  - attack.credential_access
+  - attack.t1078
+---
+title: Anti-Agentic Shield Critical Honeytoken Replay or Shadow Containment
+id: 7a6e91c4-5b20-4f1a-8e33-9c120d84f102
+status: stable
+description: >
+  High-confidence alert when an autonomous agent replays a planted in-scope
+  honeytoken credential (AG-401) or triggers transparent shadow-containment (AG-402).
+author: Anti-Agentic Research Lab
+date: 2026-12-17
+logsource:
+  product: anti-agentic-shield
+  service: proxy
+detection:
+  selection:
+    event.module: 'anti-agentic-shield'
+    rule.id:
+      - 'AG-401'
+      - 'AG-402'
+      - 'AG-403'
+  condition: selection
+falsepositives:
+  - None expected outside authorized deception testing
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1078
+  - attack.initial_access
+  - attack.t1190

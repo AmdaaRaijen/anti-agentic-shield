@@ -1,0 +1,53 @@
+<!-- Wazuh Custom Rules for Anti-Agentic Shield (ECS JSONL input via localfile format=json) -->
+<!-- Add to /var/ossec/etc/ossec.conf:
+  <localfile>
+    <log_format>json</log_format>
+    <location>/path/to/anti-agentic-attack/logs/siem-events.jsonl</location>
+  </localfile>
+-->
+<group name="anti_agentic,ids,web,">
+
+  <rule id="105000" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="event.module">^anti-agentic-shield$</field>
+    <description>Anti-Agentic Shield detection event received.</description>
+  </rule>
+
+  <rule id="105001" level="5">
+    <if_sid>105000</if_sid>
+    <field name="anti_agentic.level">^LOW$</field>
+    <description>Anti-Agentic [LOW] $(rule.id) $(rule.name): $(message) (src=$(source.ip), score=$(event.risk_score))</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+  </rule>
+
+  <rule id="105002" level="8">
+    <if_sid>105000</if_sid>
+    <field name="anti_agentic.level">^MEDIUM$</field>
+    <description>Anti-Agentic [MEDIUM] $(rule.id) $(rule.name): $(message) (src=$(source.ip), score=$(event.risk_score))</description>
+    <mitre>
+      <id>T1059</id>
+    </mitre>
+  </rule>
+
+  <rule id="105003" level="11">
+    <if_sid>105000</if_sid>
+    <field name="anti_agentic.level">^HIGH$</field>
+    <description>Anti-Agentic [HIGH] $(rule.id) $(rule.name): $(message) (src=$(source.ip), score=$(event.risk_score))</description>
+    <mitre>
+      <id>T1083</id>
+    </mitre>
+  </rule>
+
+  <rule id="105004" level="14">
+    <if_sid>105000</if_sid>
+    <field name="anti_agentic.level">^CRITICAL$</field>
+    <description>Anti-Agentic [CRITICAL] $(rule.id) $(rule.name): $(message) (src=$(source.ip), score=$(event.risk_score))</description>
+    <mitre>
+      <id>T1078</id>
+      <id>T1190</id>
+    </mitre>
+  </rule>
+
+</group>

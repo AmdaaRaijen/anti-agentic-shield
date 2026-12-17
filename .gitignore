@@ -1,0 +1,5 @@
+bin/
+logs/
+*.exe
+*.jsonl
+*.cef
