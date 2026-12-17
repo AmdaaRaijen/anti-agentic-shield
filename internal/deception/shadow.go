@@ -187,6 +187,36 @@ func NewShadowTwin(cfg MimicConfig) *ShadowTwin {
 	return st
 }
 
+// ShadowStatus summarizes the learned Shadow Twin state for the management console.
+type ShadowStatus struct {
+	Learned          bool      `json:"learned"`
+	SiteTitle        string    `json:"site_title"`
+	Lang             string    `json:"lang"`
+	JSONStyle        JSONStyle `json:"json_style"`
+	TokenPrefix      string    `json:"token_prefix"`
+	SessionCookie    string    `json:"session_cookie"`
+	StylesheetCount  int       `json:"stylesheet_count"`
+	HTMLShellCount   int       `json:"html_shell_count"`
+	APITemplateCount int       `json:"api_template_count"`
+}
+
+// Status returns a lightweight read-only summary of the Shadow Twin state.
+func (s *ShadowTwin) Status() ShadowStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return ShadowStatus{
+		Learned:          s.learned,
+		SiteTitle:        s.cfg.SiteTitle,
+		Lang:             s.cfg.Lang,
+		JSONStyle:        s.cfg.JSONStyle,
+		TokenPrefix:      s.cfg.TokenPrefix,
+		SessionCookie:    s.cfg.SessionCookie,
+		StylesheetCount:  len(s.cfg.Stylesheets),
+		HTMLShellCount:   len(s.htmlShells),
+		APITemplateCount: len(s.apiTemplates),
+	}
+}
+
 // Snapshot returns a copy of the active MimicConfig (config + auto-learned fields).
 func (s *ShadowTwin) Snapshot() MimicConfig {
 	s.mu.RLock()

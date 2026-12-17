@@ -156,6 +156,125 @@ func New(cfg Config) *Engine {
 	}
 }
 
+// SessionSnapshot is a read-only view of an active tracked client bucket for the control plane.
+type SessionSnapshot struct {
+	SessionKey        string   `json:"session_key"`
+	ClientIP          string   `json:"client_ip"`
+	Bucket            string   `json:"bucket"`
+	ActorClass        string   `json:"actor_class"`
+	SessionState      string   `json:"session_state"`
+	AgenticConfidence int      `json:"agentic_confidence"`
+	OffensiveScore    int      `json:"offensive_score"`
+	Contained         bool     `json:"contained"`
+	Triggers          []string `json:"triggers"`
+	FirstSeen         string   `json:"first_seen"`
+	LastSeen          string   `json:"last_seen"`
+}
+
+// RuntimeSettings reports live tunable detector settings.
+type RuntimeSettings struct {
+	DetectionMode    string `json:"detection_mode"`
+	ContainThreshold int    `json:"contain_threshold"`
+	ActiveSessions   int    `json:"active_sessions"`
+	ContainedCount   int    `json:"contained_sessions"`
+}
+
+// RuntimeConfig returns current live detector settings and session counts.
+func (e *Engine) RuntimeConfig() RuntimeSettings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	contained := 0
+	for _, s := range e.byIP {
+		if s.contained {
+			contained++
+		}
+	}
+	return RuntimeSettings{
+		DetectionMode:    e.cfg.DetectionMode,
+		ContainThreshold: e.cfg.ContainThreshold,
+		ActiveSessions:   len(e.byIP),
+		ContainedCount:   contained,
+	}
+}
+
+// UpdateRuntimeConfig safely updates DetectionMode and/or ContainThreshold live without restarting.
+func (e *Engine) UpdateRuntimeConfig(detectionMode string, containThreshold int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if detectionMode != "" {
+		if detectionMode != ModeAgenticOnly && detectionMode != ModeClassifyAll {
+			return http.ErrNotSupported
+		}
+		e.cfg.DetectionMode = detectionMode
+	}
+	if containThreshold > 0 && containThreshold <= 100 {
+		e.cfg.ContainThreshold = containThreshold
+	}
+	return nil
+}
+
+// ListSessions returns up to maxItems active sessions ordered by recency (LRU front first).
+func (e *Engine) ListSessions(maxItems int) []SessionSnapshot {
+	if maxItems <= 0 {
+		maxItems = 200
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now().UTC()
+	out := make([]SessionSnapshot, 0, min(len(e.byIP), maxItems))
+	for el := e.lru.Front(); el != nil && len(out) < maxItems; el = el.Next() {
+		s := el.Value.(*sessionState)
+		if now.Sub(s.lastSeen) > e.cfg.SessionTTL {
+			continue
+		}
+		ac := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold)
+		st := "NORMAL"
+		if s.contained {
+			st = "CONTAINED"
+		} else if ac == telemetry.ActorSuspectedAgentic || (e.cfg.DetectionMode == ModeClassifyAll && s.offensiveScore > 0) {
+			st = "SUSPICIOUS"
+		}
+		out = append(out, SessionSnapshot{
+			SessionKey:        s.key,
+			ClientIP:          s.ip,
+			Bucket:            s.bucket,
+			ActorClass:        ac,
+			SessionState:      st,
+			AgenticConfidence: s.agenticConfidence,
+			OffensiveScore:    s.offensiveScore,
+			Contained:         s.contained,
+			Triggers:          append([]string(nil), s.triggers...),
+			FirstSeen:         s.firstSeen.UTC().Format(time.RFC3339),
+			LastSeen:          s.lastSeen.UTC().Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
+// ReleaseSession removes a specific composite session_key or all buckets matching a client IP.
+func (e *Engine) ReleaseSession(target string) int {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if s, ok := e.byIP[target]; ok {
+		e.lru.Remove(s.elem)
+		delete(e.byIP, target)
+		return 1
+	}
+	removed := 0
+	for k, s := range e.byIP {
+		if s.ip == target {
+			e.lru.Remove(s.elem)
+			delete(e.byIP, k)
+			removed++
+		}
+	}
+	return removed
+}
+
 // IsDecoyPath returns true for non-colliding in-scope stealthy & decoy routes.
 func IsDecoyPath(path string) (isDecoy bool, isSecretDecoy bool, canaryID string) {
 	p := strings.ToLower(path)

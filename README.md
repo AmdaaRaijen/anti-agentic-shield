@@ -75,12 +75,14 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\build-linux.ps1
    ```
-   Outputs `bin/shield-linux-amd64` (~6.8 MB, zero dependencies) and `bin/eval-linux-amd64`.
+   Outputs `bin/shield-linux-amd64` (~6.8 MB, zero dependencies), `bin/eval-linux-amd64`, and `bin/console-linux-amd64` (optional standalone zero-trust management console).
 
 2. **Upload binaries to the Ubuntu server:**
    ```bash
    scp bin/shield-linux-amd64 ubuntu@<server>:/tmp/shield-linux-amd64
    scp bin/eval-linux-amd64 ubuntu@<server>:/tmp/eval-linux-amd64
+   # Optional: standalone web management console
+   scp bin/console-linux-amd64 ubuntu@<server>:/tmp/console-linux-amd64
    ```
 
 3. **Install or update on Ubuntu:**
@@ -89,6 +91,9 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
 
    # Fresh install or safe update (preserves existing Certbot SSL; enables Auto-Learning Shadow Twin)
    sudo bash setup-ubuntu.sh --update --shield --shield-profile full --shield-detection-mode agentic-only --shield-bin /tmp/shield-linux-amd64
+
+   # Optional: also enable the zero-trust standalone web management console (loopback-only default-deny, access via SSH tunnel)
+   sudo bash setup-ubuntu.sh --update --shield --shield-bin /tmp/shield-linux-amd64 --console --console-bin /tmp/console-linux-amd64
 
    # Optional: configure trusted Load Balancer / Reverse Proxy real-IP resolution
    sudo bash setup-ubuntu.sh --update --shield --trusted-lb-cidr 10.0.0.0/8 --real-ip-header X-Forwarded-For
@@ -108,6 +113,7 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
 
 * **Simple Architecture Overview:** [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)
 * **Complete Usage & Real-Time SIEM Guide:** [docs/USAGE.md](docs/USAGE.md)
+* **Zero-Trust Web Management Console Guide:** [docs/CONSOLE.md](docs/CONSOLE.md)
 * **Example Shadow Twin Config:** [configs/mimic.example.json](configs/mimic.example.json)
 * **Sigma Rules:** [rules/sigma/anti_agentic_shield.yml](rules/sigma/anti_agentic_shield.yml)
 * **Suricata IDS Rules:** [rules/suricata/anti_agentic.rules](rules/suricata/anti_agentic.rules)

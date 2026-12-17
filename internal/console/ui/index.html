@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anti-Agentic Shield Console</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-view" class="login-shell">
+    <section class="login-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>Anti-Agentic Shield</h1>
+      </div>
+      <p class="muted">Zero-Trust Control Plane · Whitelisted IP Only</p>
+      <form id="login-form" autocomplete="off">
+        <label for="token-input">Admin Access Token</label>
+        <input id="token-input" type="password" required placeholder="Paste 64-char admin token" autocomplete="current-password">
+        <button type="submit" class="btn btn-primary">Authenticate</button>
+        <p id="login-error" class="error-text hidden"></p>
+      </form>
+    </section>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-dot active"></span>
+        <span class="topbar-title">Anti-Agentic Shield Console</span>
+        <span id="badge-mode" class="pill pill-info">mode: -</span>
+        <span id="badge-profile" class="pill pill-accent">profile: -</span>
+        <span id="badge-det" class="pill pill-muted">detection: -</span>
+      </div>
+      <div class="topbar-right">
+        <span id="stream-indicator" class="pill pill-ok">SSE: connecting</span>
+        <button id="refresh-btn" class="btn btn-ghost">Refresh</button>
+        <button id="logout-btn" class="btn btn-danger-ghost">Sign Out</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="kpi-grid">
+        <article class="card kpi">
+          <span class="kpi-label">Total Requests</span>
+          <strong id="kpi-total" class="kpi-value">0</strong>
+          <span id="kpi-fast" class="kpi-sub">Fast-path: 0</span>
+        </article>
+        <article class="card kpi">
+          <span class="kpi-label">Shadow-Contained</span>
+          <strong id="kpi-contained" class="kpi-value">0</strong>
+          <span id="kpi-sessions" class="kpi-sub">Active buckets: 0</span>
+        </article>
+        <article class="card kpi">
+          <span class="kpi-label">SIEM Alerts Emitted</span>
+          <strong id="kpi-siem" class="kpi-value">0</strong>
+          <span id="kpi-dropped" class="kpi-sub">Dropped: 0</span>
+        </article>
+        <article class="card kpi">
+          <span class="kpi-label">Critical / High</span>
+          <strong id="kpi-crithigh" class="kpi-value">0 / 0</strong>
+          <span id="kpi-medlow" class="kpi-sub">Med: 0 · Low: 0</span>
+        </article>
+      </section>
+
+      <section class="two-col">
+        <article class="card">
+          <div class="card-head">
+            <h2>Live Shield Controls</h2>
+            <span id="ctrl-status" class="muted">Zero-downtime apply</span>
+          </div>
+          <form id="config-form" class="ctrl-form">
+            <div class="field-row">
+              <label for="sel-profile">Deception Profile</label>
+              <select id="sel-profile">
+                <option value="off">off (detection only)</option>
+                <option value="l1-explicit">l1-explicit</option>
+                <option value="l2-framing">l2-framing</option>
+                <option value="l3-semantic">l3-semantic (Shadow Twin)</option>
+                <option value="full">full (Shadow Twin + Tarpit)</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="sel-detmode">Detection Mode</label>
+              <select id="sel-detmode">
+                <option value="agentic-only">agentic-only (ignore crawlers/manual tools)</option>
+                <option value="classify-all">classify-all (tag human tools &amp; agentic)</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="inp-threshold">Contain Threshold (0-100)</label>
+              <input id="inp-threshold" type="number" min="10" max="100" value="70">
+            </div>
+            <button type="submit" class="btn btn-primary">Apply Live Policy</button>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Auto-Learning Shadow Twin</h2>
+            <span id="twin-badge" class="pill pill-muted">waiting</span>
+          </div>
+          <dl class="meta-list">
+            <dt>Learned Title</dt><dd id="twin-title">-</dd>
+            <dt>Language / JSON Style</dt><dd id="twin-lang">-</dd>
+            <dt>Opaque Token Prefix</dt><dd id="twin-token" class="mono">-</dd>
+            <dt>Session Cookie</dt><dd id="twin-cookie" class="mono">-</dd>
+            <dt>Cached Snapshots</dt><dd id="twin-counts">-</dd>
+          </dl>
+        </article>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Active Client Buckets (Shared-NAT Isolated)</h2>
+          <span class="muted">Release individual IP or bucket without restarting Shield</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Client IP</th>
+                <th>Bucket</th>
+                <th>Actor Class</th>
+                <th>Agentic / Off</th>
+                <th>State</th>
+                <th>Triggers</th>
+                <th>Last Seen</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-body">
+              <tr><td colspan="8" class="muted center">No active sessions</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Real-Time SIEM Telemetry Feed</h2>
+          <div class="feed-controls">
+            <select id="filter-level">
+              <option value="ALL">All Levels</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="HIGH">HIGH</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="LOW">LOW</option>
+            </select>
+            <select id="filter-actor">
+              <option value="ALL">All Actors</option>
+              <option value="CONFIRMED_AGENTIC">CONFIRMED_AGENTIC</option>
+              <option value="SUSPECTED_AGENTIC">SUSPECTED_AGENTIC</option>
+              <option value="HUMAN_TOOL_OR_SCANNER">HUMAN_TOOL_OR_SCANNER</option>
+            </select>
+            <input id="filter-search" type="search" placeholder="Filter IP, rule, path...">
+            <button id="pause-btn" class="btn btn-ghost">Pause</button>
+          </div>
+        </div>
+        <div id="siem-feed" class="siem-feed mono"></div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

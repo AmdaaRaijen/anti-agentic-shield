@@ -8,12 +8,13 @@ This guide covers installing, operating, monitoring **real-time SIEM detections*
 
 | Binary / Artifact | Purpose | Default Ubuntu Path |
 | --- | --- | --- |
-| `shield` (`shield-linux-amd64`) | Ultra-lightweight reverse proxy / sidecar with dual-axis detection, Auto-Learning Shadow Twin, tarpit, and SIEM emitter (~6.8 MB static binary, ~1.5–25 MB RAM) | `/usr/local/bin/anti-agentic-shield` |
+| `shield` (`shield-linux-amd64`) | Ultra-lightweight reverse proxy / sidecar with dual-axis detection, Auto-Learning Shadow Twin, tarpit, internal Control API, and SIEM emitter (~6.8 MB static binary, ~1.5–25 MB RAM) | `/usr/local/bin/anti-agentic-shield` |
+| `console` (`console-linux-amd64`) | Optional standalone zero-trust web management console (default-deny IP allowlist, separate `shield-console` user, `MemoryMax=32M`). See [docs/CONSOLE.md](CONSOLE.md) | `/usr/local/bin/anti-agentic-console` |
 | `eval` (`eval-linux-amd64`) | SIEM JSONL report analyzer (`-mode report`) & 5-actor benchmark harness (`-mode benchmark`) | `/usr/local/bin/anti-agentic-eval` |
 | ECS 8.11 JSONL Log | Structured SIEM events across all levels (`LOW` / `MEDIUM` / `HIGH` / `CRITICAL`) | `/var/log/anti-agentic-shield/siem-events.jsonl` |
 | CEF Log | Common Event Format log for ArcSight / QRadar / Wazuh | `/var/log/anti-agentic-shield/siem-events.cef` |
-| Local Metrics Endpoint | Live JSON and Prometheus counters (localhost-only) | `http://127.0.0.1:9090/metrics` |
-| Systemd Service | Hardened daemon (`MemoryMax=64M`, `CPUQuota=20%`, 14-day logrotate) | `anti-agentic-shield.service` |
+| Local Metrics & Control | Live JSON/Prometheus counters + token-protected `/control/*` API (localhost-only) | `http://127.0.0.1:9090/metrics` |
+| Systemd Services | Hardened daemons (`anti-agentic-shield.service` `MemoryMax=64M`; optional `anti-agentic-console.service` `MemoryMax=32M`) | `anti-agentic-shield.service` |
 
 ---
 
@@ -139,7 +140,8 @@ shield [flags]
   -mode string               Deployment mode: "inline" (reverse proxy) or "sidecar" (Nginx auth_request) (default "inline")
   -listen string             HTTP listen address (default "127.0.0.1:8080")
   -upstream string           Existing web server URL for inline mode (default "http://127.0.0.1:8000")
-  -metrics-addr string       Localhost-only metrics HTTP address (default "127.0.0.1:9090", empty to disable)
+  -metrics-addr string       Localhost-only metrics & control HTTP address (default "127.0.0.1:9090", empty to disable)
+  -control-token-file string Optional path to restricted token file (0640) enabling localhost /control/* API (fails closed if unset)
   -detection-mode string     "agentic-only" (default: alert & contain only on agentic signals) or
                              "classify-all" (emit SIEM events for both HUMAN_TOOL_OR_SCANNER and AGENTIC)
   -deception-profile string  Profile: off | l1-explicit | l2-framing | l3-semantic | full (default "full")

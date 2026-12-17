@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/research/anti-agentic-attack/internal/control"
 	"github.com/research/anti-agentic-attack/internal/deception"
 	"github.com/research/anti-agentic-attack/internal/detector"
 	"github.com/research/anti-agentic-attack/internal/proxy"
@@ -21,7 +22,8 @@ func main() {
 		mode               = flag.String("mode", "inline", "Deployment mode: inline (reverse proxy) or sidecar (Nginx auth_request + decoy host)")
 		listenAddr         = flag.String("listen", "127.0.0.1:8080", "Address to listen on")
 		upstreamURL        = flag.String("upstream", "http://127.0.0.1:8000", "Existing web server URL (default: D:/code/workspace/lab)")
-		metricsAddr        = flag.String("metrics-addr", "127.0.0.1:9090", "Localhost-only metrics HTTP address (empty to disable)")
+		metricsAddr        = flag.String("metrics-addr", "127.0.0.1:9090", "Localhost-only metrics & internal control HTTP address (empty to disable)")
+		controlTokenFile   = flag.String("control-token-file", "", "Optional restricted file (0600/0640) containing shared secret for /control/* API")
 		profileFlag        = flag.String("deception-profile", "full", "Deception profile: off | l1-explicit | l2-framing | l3-semantic | full")
 		detectionMode      = flag.String("detection-mode", detector.ModeAgenticOnly, "Detection mode: agentic-only (default, ignore crawlers/manual tools) | classify-all (log both human tools & agentic tagged via actor_class)")
 		containThreshold   = flag.Int("contain-threshold", 70, "AgenticConfidence threshold (0-100) to trigger shadow-containment")
@@ -134,6 +136,16 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	var controlToken string
+	if *controlTokenFile != "" {
+		tok, err := control.LoadTokenFile(*controlTokenFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to load --control-token-file: %v\n", err)
+			os.Exit(1)
+		}
+		controlToken = tok
+	}
+
 	var metricsSrv *http.Server
 	if *metricsAddr != "" {
 		mux := http.NewServeMux()
@@ -142,6 +154,8 @@ func main() {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok\n"))
 		})
+		ctrlAPI := control.New(controlToken, *mode, det, dec, logger)
+		ctrlAPI.Register(mux)
 		metricsSrv = &http.Server{
 			Addr:              *metricsAddr,
 			Handler:           mux,

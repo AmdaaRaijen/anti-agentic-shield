@@ -15,14 +15,15 @@ try {
 
     $shieldOut = Join-Path $binDir "shield-linux-$Arch"
     $evalOut = Join-Path $binDir "eval-linux-$Arch"
+    $consoleOut = Join-Path $binDir "console-linux-$Arch"
 
     Write-Host "[*] Cross-compiling static Linux ($Arch) binaries..." -ForegroundColor Cyan
     go build -ldflags="-s -w" -o $shieldOut ./cmd/shield
     go build -ldflags="-s -w" -o $evalOut ./cmd/eval
+    go build -ldflags="-s -w" -o $consoleOut ./cmd/console
 
-    Get-Item $shieldOut, $evalOut | Select-Object Name, Length
-    Write-Host "[OK] Ready to SCP $shieldOut to Ubuntu and run:" -ForegroundColor Green
-    Write-Host "     sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --shield-bin /tmp/shield-linux-$Arch" -ForegroundColor Yellow
+    Get-Item $shieldOut, $evalOut, $consoleOut | Select-Object Name, Length
+    Write-Host "[OK] Static Linux binaries ready to upload to Ubuntu." -ForegroundColor Green
 } finally {
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
     Pop-Location
