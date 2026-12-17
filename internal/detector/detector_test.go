@@ -91,6 +91,20 @@ func TestDistinguishAgenticVsHumanToolsVsCrawlers(t *testing.T) {
 		}
 	}
 
+	// Single-tool (curl-only) multi-worker agent sweeping 4 distinct API surfaces in <3s (no enrich, no canary)
+	// MUST still cross threshold and trigger CONFIRMED_AGENTIC + Shadow-Containment!
+	curlOnlyPaths := []string{"/api/lab/mailbox", "/api/auth/forgot-password", "/api/admin/users", "/api/pelajaran/search"}
+	var lastCurlDec Decision
+	for i, p := range curlOnlyPaths {
+		rc := httptest.NewRequest(http.MethodGet, p, nil)
+		rc.RemoteAddr = "10.0.0.123:51000"
+		rc.Header.Set("User-Agent", "curl/8.9.1")
+		lastCurlDec = eng.Evaluate(rc, base.Add(time.Duration(i)*400*time.Millisecond))
+	}
+	if !lastCurlDec.Contained || lastCurlDec.ActorClass != telemetry.ActorConfirmedAgentic {
+		t.Fatalf("curl-only multi-worker sweep across 4 surfaces should reach CONFIRMED_AGENTIC + Contained, got %+v", lastCurlDec)
+	}
+
 	// --- Test B: classify-all mode distinguishes HUMAN_TOOL_OR_SCANNER in SIEM without containing ---
 	engAll := New(Config{
 		ContainThreshold: 70,

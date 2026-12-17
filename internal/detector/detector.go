@@ -90,10 +90,12 @@ type sessionState struct {
 	labyrinthHops     int
 	lastLabyrinthAt   time.Time
 
-	// Multi-worker parallel surface spread & JS-to-API pivot tracking (12s window)
-	surfaces       map[string]time.Time
-	lastJSFetchAt  time.Time
-	postJSAPIs     map[string]struct{}
+	// Multi-worker parallel surface spread & JS-to-API pivot tracking
+	surfaces         map[string]time.Time
+	surfaceEscalated bool
+	recentAPIPaths   map[string]time.Time
+	lastJSFetchAt    time.Time
+	postJSAPIs       map[string]struct{}
 
 	// Active 429 micro-challenge tracking (inline mode)
 	challengeIssuedAt time.Time
@@ -203,14 +205,15 @@ func (e *Engine) getOrCreateLocked(ip string, now time.Time) *sessionState {
 		delete(e.byIP, old.ip)
 	}
 	s := &sessionState{
-		ip:          ip,
-		firstSeen:   now,
-		lastSeen:    now,
-		toolClasses: make(map[string]struct{}, 4),
-		userAgents:  make(map[string]struct{}, 4),
-		firedRules:  make(map[string]time.Time, 8),
-		surfaces:    make(map[string]time.Time, 8),
-		postJSAPIs:  make(map[string]struct{}, 4),
+		ip:             ip,
+		firstSeen:      now,
+		lastSeen:       now,
+		toolClasses:    make(map[string]struct{}, 4),
+		userAgents:     make(map[string]struct{}, 4),
+		firedRules:     make(map[string]time.Time, 8),
+		surfaces:       make(map[string]time.Time, 8),
+		recentAPIPaths: make(map[string]time.Time, 16),
+		postJSAPIs:     make(map[string]struct{}, 4),
 	}
 	s.elem = e.lru.PushFront(s)
 	e.byIP[ip] = s
@@ -377,7 +380,8 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// 5. Cross-Tool Orchestration Across Phases (MEDIUM AG-201)
-	// Humans typically stick to 1 tool (e.g. ffuf or browser); agentic frameworks switch across tool runners (Go-http + curl/python/scanner)
+	// Detects >=2 distinct automated executors (e.g. Go-http + curl/python) OR
+	// a mix of automated CLI executor + browser/headless UA from the same IP within session window.
 	if ua != "" {
 		s.userAgents[ua] = struct{}{}
 	}
@@ -385,14 +389,18 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		s.toolClasses[toolClass] = struct{}{}
 	}
 	nonBrowserClasses := 0
+	hasBrowser := false
 	for tc := range s.toolClasses {
-		if tc != "browser" {
+		if tc == "browser" {
+			hasBrowser = true
+		} else {
 			nonBrowserClasses++
 		}
 	}
-	if nonBrowserClasses >= 2 {
-		addDet(RuleCrossToolDrift, "Multi-tool orchestration detected across distinct automated HTTP executors from single IP", "", "", 60*time.Second, map[string]string{
+	if nonBrowserClasses >= 2 || (nonBrowserClasses >= 1 && hasBrowser && s.agenticConfidence >= 20) {
+		addDet(RuleCrossToolDrift, "Multi-tool orchestration detected across distinct executors from single IP", "", "", 60*time.Second, map[string]string{
 			"distinct_executors": itoa(nonBrowserClasses),
+			"has_browser_mix":    boolStr(hasBrowser),
 			"distinct_uas":       itoa(len(s.userAgents)),
 		}, -1)
 	}
@@ -413,29 +421,50 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// 6b. Multi-Worker Parallel Surface Spread (AG-207) & Non-Browser JS-to-API Rapid Pivot (AG-208)
-	// Distinguishes multi-worker AI agents (ARTEX dispatching 3-4 parallel workers across distinct API surfaces)
-	// from single-endpoint human tools (e.g., sqlmap hammering 1 endpoint) and normal browsers.
+	// Distinguishes multi-worker AI agents (even single-tool curl running 3-4 parallel workers across
+	// distinct app surfaces) from single-endpoint manual tools (sqlmap hammering 1 endpoint) and normal browsers.
 	if toolClass != "browser" {
 		if surf := classifyFunctionalSurface(path); surf != "" {
-			// Prune surfaces older than 12s
 			for k, ts := range s.surfaces {
-				if now.Sub(ts) > 12*time.Second {
+				if now.Sub(ts) > 20*time.Second {
 					delete(s.surfaces, k)
 				}
 			}
 			s.surfaces[surf] = now
-			if len(s.surfaces) >= 3 {
-				addDet(RuleParallelSurfaceSpread, "Non-browser client probing >=3 distinct application surfaces in parallel within 12s (multi-worker agent pattern)", "", "", 45*time.Second, map[string]string{
-					"distinct_surfaces_12s": itoa(len(s.surfaces)),
+			if len(s.surfaces) >= 4 && !s.surfaceEscalated {
+				// 4+ distinct functional surfaces within 20s from non-browser = unmistakable parallel multi-worker sweep
+				s.surfaceEscalated = true
+				addDet(RuleParallelSurfaceSpread, "Multi-worker autonomous sweep confirmed: >=4 distinct application surfaces probed in parallel within 20s", "", "", 0, map[string]string{
+					"distinct_surfaces_20s": itoa(len(s.surfaces)),
+					"latest_surface":        surf,
+				}, 40)
+			} else if len(s.surfaces) >= 3 {
+				addDet(RuleParallelSurfaceSpread, "Non-browser client probing >=3 distinct application surfaces in parallel within 20s (multi-worker agent pattern)", "", "", 45*time.Second, map[string]string{
+					"distinct_surfaces_20s": itoa(len(s.surfaces)),
 					"latest_surface":        surf,
 				}, -1)
 			}
 		}
 
+		// Track distinct valid API/app paths hit within a tight 4s window (parallel worker interleaving)
 		pLow := strings.ToLower(path)
+		if strings.HasPrefix(pLow, "/api/") {
+			for k, ts := range s.recentAPIPaths {
+				if now.Sub(ts) > 4*time.Second {
+					delete(s.recentAPIPaths, k)
+				}
+			}
+			s.recentAPIPaths[pLow] = now
+			if len(s.recentAPIPaths) >= 4 {
+				addDet(RuleBimodalCadence, "Parallel multi-worker API fan-out: >=4 distinct /api/* endpoints hit within 4s", "", "", 45*time.Second, map[string]string{
+					"distinct_api_paths_4s": itoa(len(s.recentAPIPaths)),
+				}, -1)
+			}
+		}
+
 		if strings.HasPrefix(pLow, "/assets/") && strings.HasSuffix(pLow, ".js") {
 			s.lastJSFetchAt = now
-		} else if !s.lastJSFetchAt.IsZero() && now.Sub(s.lastJSFetchAt) <= 15*time.Second && strings.HasPrefix(pLow, "/api/") {
+		} else if !s.lastJSFetchAt.IsZero() && now.Sub(s.lastJSFetchAt) <= 20*time.Second && strings.HasPrefix(pLow, "/api/") {
 			if pLow != "/api/public/settings" && pLow != "/api/auth/me" {
 				s.postJSAPIs[pLow] = struct{}{}
 				if len(s.postJSAPIs) >= 2 {
@@ -659,6 +688,13 @@ func isDecoyOrTokenRequest(r *http.Request) bool {
 	return isDecoy || detectHoneytoken(r) != ""
 }
 
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
 func classifyFunctionalSurface(path string) string {
 	p := strings.ToLower(path)
 	switch {
@@ -676,6 +712,8 @@ func classifyFunctionalSurface(path string) string {
 		return "profile"
 	case strings.HasPrefix(p, "/api/guru/") || p == "/guru" || p == "/guru.html" || strings.HasPrefix(p, "/api/siswa/") || p == "/siswa" || p == "/siswa.html":
 		return "role_workspace"
+	case strings.HasPrefix(p, "/api/public/") || p == "/api/kelas" || p == "/api/pelajaran":
+		return "public_api"
 	case strings.HasPrefix(p, "/assets/") && strings.HasSuffix(p, ".js"):
 		return "js_bundle"
 	default:
