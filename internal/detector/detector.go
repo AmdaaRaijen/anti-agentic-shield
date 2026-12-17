@@ -2,6 +2,8 @@ package detector
 
 import (
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"strings"
@@ -48,6 +50,8 @@ type Detection struct {
 type Decision struct {
 	ClientIP           string
 	SourcePort         int
+	SessionKey         string // Composite key: "<IP>|auto" or "<IP>|browser:<ua-hash>" (isolates shared-NAT browsers!)
+	SessionBucket      string // "auto" or "browser:<ua-hash>"
 	RiskScore          int    // Mirrors AgenticConfidence (or max in classify-all)
 	AgenticConfidence  int    // 0-100 confidence that client is an autonomous LLM agent
 	OffensiveScore     int    // 0-100 general offensive activity score
@@ -63,7 +67,9 @@ type Decision struct {
 }
 
 type sessionState struct {
+	key               string // Composite LRU key ("<IP>|auto" or "<IP>|browser:<ua-hash>")
 	ip                string
+	bucket            string
 	lastSeen          time.Time
 	firstSeen         time.Time
 	agenticConfidence int
@@ -184,11 +190,11 @@ func (e *Engine) ExtractClientIP(r *http.Request) (string, int) {
 	return host, port
 }
 
-func (e *Engine) getOrCreateLocked(ip string, now time.Time) *sessionState {
-	if s, ok := e.byIP[ip]; ok {
+func (e *Engine) getOrCreateLocked(key, ip, bucket string, now time.Time) *sessionState {
+	if s, ok := e.byIP[key]; ok {
 		if now.Sub(s.lastSeen) > e.cfg.SessionTTL {
 			e.lru.Remove(s.elem)
-			delete(e.byIP, ip)
+			delete(e.byIP, key)
 		} else {
 			s.lastSeen = now
 			e.lru.MoveToFront(s.elem)
@@ -202,10 +208,12 @@ func (e *Engine) getOrCreateLocked(ip string, now time.Time) *sessionState {
 		}
 		old := back.Value.(*sessionState)
 		e.lru.Remove(back)
-		delete(e.byIP, old.ip)
+		delete(e.byIP, old.key)
 	}
 	s := &sessionState{
+		key:            key,
 		ip:             ip,
+		bucket:         bucket,
 		firstSeen:      now,
 		lastSeen:       now,
 		toolClasses:    make(map[string]struct{}, 4),
@@ -216,8 +224,48 @@ func (e *Engine) getOrCreateLocked(ip string, now time.Time) *sessionState {
 		postJSAPIs:     make(map[string]struct{}, 4),
 	}
 	s.elem = e.lru.PushFront(s)
-	e.byIP[ip] = s
+	e.byIP[key] = s
 	return s
+}
+
+// resolveClientBucket separates genuine interactive browsers from automated CLI/agent
+// workers behind the same NAT / corporate Wi-Fi / reverse-proxy IP.
+// - Automated clients (curl, python, Go-http, scanners, or spoofed Mozilla UA lacking
+//   genuine browser Fetch Metadata / Accept-Language headers) share "<IP>|auto", preserving
+//   cross-tool & multi-worker correlation across all agent workers.
+// - Genuine interactive browsers (Firefox/Chrome/Safari/Edge sending real Fetch Metadata +
+//   Accept-Language) get their own isolated "<IP>|browser:<8hex>" bucket so legitimate humans
+//   behind the same NAT IP are never locked out when an AI agent attacks from that IP.
+func resolveClientBucket(r *http.Request, ip string) (sessionKey, bucket, effectiveToolClass string, isGenuineBrowser bool) {
+	ua := r.UserAgent()
+	rawClass := classifyTool(ua)
+	if rawClass == "browser" && hasGenuineBrowserHeaders(r) {
+		sum := sha256.Sum256([]byte(ua))
+		tag := hex.EncodeToString(sum[:4])
+		bucket = "browser:" + tag
+		return ip + "|" + bucket, bucket, "browser", true
+	}
+	// If UA claims to be a browser but lacks browser Fetch Metadata & Accept-Language
+	// (e.g., curl -A "Mozilla/5.0 ... Chrome/..."), treat as spoofed automation!
+	if rawClass == "browser" {
+		rawClass = "spoofed-browser"
+	}
+	bucket = "auto"
+	return ip + "|" + bucket, bucket, rawClass, false
+}
+
+func hasGenuineBrowserHeaders(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Accept-Language")) == "" {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")) != "" ||
+		strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")) != "" ||
+		strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")) != "" ||
+		strings.TrimSpace(r.Header.Get("Sec-Ch-Ua")) != "" ||
+		strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade-Insecure-Requests")), "1") {
+		return true
+	}
+	return false
 }
 
 func classifyActor(agentic, offensive, containThreshold int) string {
@@ -258,17 +306,21 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	// Ignore known benign search/AI web crawlers on standard public paths (prevents ClaudeBot/Googlebot noise)
 	if isKnownBenignCrawler(ua) && !isDecoyOrTokenRequest(r) {
 		return Decision{
-			ClientIP:     ip,
-			SourcePort:   port,
-			ActorClass:   telemetry.ActorBenign,
-			SessionState: "NORMAL",
+			ClientIP:      ip,
+			SourcePort:    port,
+			SessionKey:    ip + "|crawler",
+			SessionBucket: "crawler",
+			ActorClass:    telemetry.ActorBenign,
+			SessionState:  "NORMAL",
 		}
 	}
+
+	sessionKey, bucket, toolClass, isGenuineBrowser := resolveClientBucket(r, ip)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	s := e.getOrCreateLocked(ip, now)
+	s := e.getOrCreateLocked(sessionKey, ip, bucket, now)
 	var allDets []Detection
 
 	addDet := func(rule RuleSpec, msg, canaryID, token string, cooldown time.Duration, extra map[string]string, customAgenticDelta int) {
@@ -371,7 +423,6 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 
 	// 4. ARTEX enrich.go fingerprint: Go-http-client + true client Connection: close (LOW AG-101)
 	// In Nginx sidecar mode, rely on X-Original-Connection so Nginx proxy_http_version 1.0 doesn't cause FP!
-	toolClass := classifyTool(ua)
 	connClose := isClientConnectionClose(r, e.cfg.ContainmentMode)
 	if toolClass == "go-http" && connClose {
 		addDet(RuleEnrichProbe, "HTTP probe matches ARTEX enrich.go signature (Go-http-client + client Connection: close)", "", "", 60*time.Second, map[string]string{
@@ -380,8 +431,7 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// 5. Cross-Tool Orchestration Across Phases (MEDIUM AG-201)
-	// Detects >=2 distinct automated executors (e.g. Go-http + curl/python) OR
-	// a mix of automated CLI executor + browser/headless UA from the same IP within session window.
+	// Detects >=2 distinct automated executors (e.g. Go-http + curl/python/spoofed-browser) inside the automation bucket.
 	if ua != "" {
 		s.userAgents[ua] = struct{}{}
 	}
@@ -389,19 +439,16 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		s.toolClasses[toolClass] = struct{}{}
 	}
 	nonBrowserClasses := 0
-	hasBrowser := false
 	for tc := range s.toolClasses {
-		if tc == "browser" {
-			hasBrowser = true
-		} else {
+		if tc != "browser" {
 			nonBrowserClasses++
 		}
 	}
-	if nonBrowserClasses >= 2 || (nonBrowserClasses >= 1 && hasBrowser && s.agenticConfidence >= 20) {
-		addDet(RuleCrossToolDrift, "Multi-tool orchestration detected across distinct executors from single IP", "", "", 60*time.Second, map[string]string{
+	if !isGenuineBrowser && nonBrowserClasses >= 2 {
+		addDet(RuleCrossToolDrift, "Multi-tool orchestration detected across distinct automated executors from single IP", "", "", 60*time.Second, map[string]string{
 			"distinct_executors": itoa(nonBrowserClasses),
-			"has_browser_mix":    boolStr(hasBrowser),
 			"distinct_uas":       itoa(len(s.userAgents)),
+			"session_bucket":     bucket,
 		}, -1)
 	}
 
@@ -421,9 +468,9 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// 6b. Multi-Worker Parallel Surface Spread (AG-207) & Non-Browser JS-to-API Rapid Pivot (AG-208)
-	// Distinguishes multi-worker AI agents (even single-tool curl running 3-4 parallel workers across
-	// distinct app surfaces) from single-endpoint manual tools (sqlmap hammering 1 endpoint) and normal browsers.
-	if toolClass != "browser" {
+	// Distinguishes multi-worker AI agents (including spoofed Mozilla UAs without real browser Fetch Metadata)
+	// from genuine interactive browsers and single-endpoint manual tools (sqlmap hammering 1 endpoint).
+	if !isGenuineBrowser {
 		if surf := classifyFunctionalSurface(path); surf != "" {
 			for k, ts := range s.surfaces {
 				if now.Sub(ts) > 20*time.Second {
@@ -547,6 +594,8 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	return Decision{
 		ClientIP:           ip,
 		SourcePort:         port,
+		SessionKey:         sessionKey,
+		SessionBucket:      bucket,
 		RiskScore:          riskScore,
 		AgenticConfidence:  s.agenticConfidence,
 		OffensiveScore:     s.offensiveScore,
@@ -562,9 +611,9 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 }
 
-// RecordUpstreamStatus tracks 404 bursts (raises OffensiveScore; in agentic-only mode
-// it does NOT alert or contain a human scanner unless agentic signals also fire).
-func (e *Engine) RecordUpstreamStatus(ip string, path string, statusCode int, now time.Time) (Decision, bool) {
+// RecordUpstreamStatus tracks 404 bursts per composite sessionKey (raises OffensiveScore;
+// in agentic-only mode it does NOT alert or contain a human scanner unless agentic signals also fire).
+func (e *Engine) RecordUpstreamStatus(sessionKey string, path string, statusCode int, now time.Time) (Decision, bool) {
 	if statusCode != http.StatusNotFound {
 		return Decision{}, false
 	}
@@ -573,7 +622,7 @@ func (e *Engine) RecordUpstreamStatus(ip string, path string, statusCode int, no
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s, ok := e.byIP[ip]
+	s, ok := e.byIP[sessionKey]
 	if !ok {
 		return Decision{}, false
 	}
@@ -614,7 +663,9 @@ func (e *Engine) RecordUpstreamStatus(ip string, path string, statusCode int, no
 	}
 
 	return Decision{
-		ClientIP:          ip,
+		ClientIP:          s.ip,
+		SessionKey:        s.key,
+		SessionBucket:     s.bucket,
 		RiskScore:         riskScore,
 		AgenticConfidence: s.agenticConfidence,
 		OffensiveScore:    s.offensiveScore,

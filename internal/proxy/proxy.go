@@ -195,7 +195,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Post-response check for 404 burst enumeration without buffering body
 	if sw.status == http.StatusNotFound {
-		if postDec, ok := h.detector.RecordUpstreamStatus(decision.ClientIP, r.URL.Path, sw.status, time.Now().UTC()); ok {
+		if postDec, ok := h.detector.RecordUpstreamStatus(decision.SessionKey, r.URL.Path, sw.status, time.Now().UTC()); ok {
 			postDec.SourcePort = decision.SourcePort
 			h.emitAll(postDec.ToSIEMEvents(r, sw.status, sw.bytes, profile, h.cfg.Mode))
 		}
@@ -225,6 +225,7 @@ func (h *Handler) handleSidecarAuth(w http.ResponseWriter, r *http.Request) {
 	h.emitAll(decision.ToSIEMEvents(evalReq, status, 0, profile, h.cfg.Mode))
 
 	w.Header().Set("X-Agentic-State", decision.SessionState)
+	w.Header().Set("X-Agentic-Bucket", decision.SessionBucket)
 	w.Header().Set("X-Agentic-Actor-Class", decision.ActorClass)
 	w.Header().Set("X-Agentic-Confidence", fmt.Sprintf("%d", decision.AgenticConfidence))
 	w.Header().Set("X-Offensive-Score", fmt.Sprintf("%d", decision.OffensiveScore))

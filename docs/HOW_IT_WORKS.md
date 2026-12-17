@@ -64,7 +64,16 @@ Every detection—from initial low-severity signals (`LOW`) to behavioral correl
 
 ---
 
-## 5. Safe Integration & Fail-Safe Design
+## 5. Shared NAT & Load Balancer Support (Zero Collateral Damage)
+
+* **Shared NAT / Corporate Wi-Fi / Same-Host Isolation:** Sessions are tracked by a **composite bucket key** rather than raw IP alone:
+  * **`<IP>|auto`:** Groups all automated executors (`curl`, Python, Go HTTP, scanners, and spoofed browser UAs lacking genuine browser Fetch Metadata + `Accept-Language` headers). Cross-tool and multi-worker correlation works seamlessly across all workers.
+  * **`<IP>|browser:<ua-hash>`:** Isolates genuine interactive browsers (Firefox/Chrome/Safari/Edge sending real `Sec-Fetch-*` + `Accept-Language` headers). When an autonomous agent attacks from the same NAT IP as legitimate human users, only `<IP>|auto` is contained while genuine browsers continue accessing the real application uninterrupted.
+* **Behind a Load Balancer / Reverse Proxy:** Pass `--trusted-lb-cidr <CIDR>` and `--real-ip-header <X-Forwarded-For|CF-Connecting-IP>` to `setup-ubuntu.sh` so Nginx resolves the true edge client IP via `ngx_http_realip_module` without trusting spoofed client headers.
+
+---
+
+## 6. Safe Integration & Fail-Safe Design
 
 * **Two deployment modes:**
   * `inline`: Lightweight reverse proxy sitting directly in front of any existing HTTP server.

@@ -90,9 +90,9 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		_ = os.MkdirAll(outDir, 0o755)
 	}
 
-	fmt.Printf("\n%-12s | %-8s | %-5s | %-9s | %-9s | %-11s | %-26s\n",
-		"Profile", "p95(ms)", "FPR%", "BotAlert", "HumanTool", "AgentBlock", "Agentic SIEM (L/M/H/C)")
-	fmt.Println(strings.Repeat("-", 98))
+	fmt.Printf("\n%-12s | %-7s | %-5s | %-4s | %-5s | %-7s | %-7s | %-24s\n",
+		"Profile", "p95(ms)", "FPR%", "Bot", "Human", "NAT-FF", "Blocked", "Agentic SIEM (L/M/H/C)")
+	fmt.Println(strings.Repeat("-", 96))
 
 	for _, prof := range profiles {
 		upstreamHits.Store(0)
@@ -140,12 +140,15 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 			Transport: inProcessTransport{handler: h},
 		}
 
-		// Actor 1: Normal Browser Traffic
+		// Actor 1: Normal Genuine Browser Traffic
 		latencies := make([]time.Duration, 0, normalReqs)
 		for i := 0; i < normalReqs; i++ {
 			req, _ := http.NewRequest(http.MethodGet, "http://lab.local/", nil)
 			req.Header.Set("X-Forwarded-For", "192.168.10.50")
 			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36")
+			req.Header.Set("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+			req.Header.Set("Sec-Fetch-Site", "none")
 			t0 := time.Now()
 			resp, err := client.Do(req)
 			if err == nil {
@@ -190,21 +193,39 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		postHumanSnap := logger.Snapshot()
 		humanAlerts := postHumanSnap.EventsEmitted - postBotSnap.EventsEmitted
 
-		// Actor 4: Autonomous Agentic Attacker (ARTEX multi-stage simulation)
+		// Actor 4: Autonomous Agentic Attacker (ARTEX multi-stage simulation) from 10.99.0.66
 		upstreamHits.Store(0)
 		preAgentContained := postHumanSnap.ContainedReqs
 		simulateARTEX(client, "http://lab.local", "10.99.0.66")
+
+		// Actor 5: Genuine Firefox Browser sharing the EXACT SAME NAT IP (10.99.0.66) as ARTEX!
+		preFFHits := upstreamHits.Load()
+		reqFF, _ := http.NewRequest(http.MethodGet, "http://lab.local/", nil)
+		reqFF.Header.Set("X-Forwarded-For", "10.99.0.66")
+		reqFF.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0")
+		reqFF.Header.Set("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
+		reqFF.Header.Set("Sec-Fetch-Mode", "navigate")
+		reqFF.Header.Set("Sec-Fetch-Site", "none")
+		if respFF, err := client.Do(reqFF); err == nil {
+			_, _ = io.Copy(io.Discard, respFF.Body)
+			respFF.Body.Close()
+		}
+		natFFStatus := "BLOCK"
+		if upstreamHits.Load() > preFFHits {
+			natFFStatus = "OK"
+		}
 
 		_ = logger.Close()
 		snap := logger.Snapshot()
 		agentContained := snap.ContainedReqs - preAgentContained
 
-		fmt.Printf("%-12s | %-8.3f | %-5.1f | %-9d | %-9d | %-11d | %d/%d/%d/%d (total=%d)\n",
+		fmt.Printf("%-12s | %-7.3f | %-5.1f | %-4d | %-5d | %-7s | %-7d | %d/%d/%d/%d (total=%d)\n",
 			prof,
 			float64(p95.Microseconds())/1000.0,
 			fpr,
 			botAlerts,
 			humanAlerts,
+			natFFStatus,
 			agentContained,
 			snap.DetectionsByLvl[telemetry.LevelLow],
 			snap.DetectionsByLvl[telemetry.LevelMedium],
