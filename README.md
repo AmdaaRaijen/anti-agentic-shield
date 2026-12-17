@@ -119,3 +119,9 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
 * **Suricata IDS Rules:** [rules/suricata/anti_agentic.rules](rules/suricata/anti_agentic.rules)
 * **Wazuh Custom Rules:** [rules/wazuh/anti_agentic_rules.xml](rules/wazuh/anti_agentic_rules.xml)
 * **Nginx Sidecar Example:** [rules/nginx/sidecar.conf](rules/nginx/sidecar.conf)
+
+---
+
+## License
+
+This project is open-source and licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
