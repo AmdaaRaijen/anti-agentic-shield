@@ -3,9 +3,11 @@ package detector
 import (
 	"container/list"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -34,16 +36,18 @@ func RegisterTokenPrefix(pfx string) {
 
 // Config tunes the O(1) bounded-memory dual-axis behavioral detector.
 type Config struct {
-	MaxSessions       int           // Hard cap on tracked client sessions (default 10000)
-	SessionTTL        time.Duration // Session expiration (default 30m)
-	ContainThreshold  int           // AgenticConfidence >= threshold triggers shadow-containment (default 70)
-	DetectionMode     string        // "agentic-only" (default) or "classify-all"
-	EnableActiveProbe bool          // Issue 429 Retry-After micro-challenge (inline mode only)
-	ChallengeDelaySec int           // Retry-After seconds for micro-challenge (default 3)
-	TrustProxyHeaders bool          // Use X-Forwarded-For / X-Real-IP when behind Nginx/Caddy
-	DeceptionProfile  string        // Passed into emitted SIEM events
-	ContainmentMode   string        // "inline" or "sidecar"
-	CanaryHeaderPath  string        // In-scope canary path advertised in passive header
+	MaxSessions        int           // Hard cap on tracked client sessions (default 10000)
+	SessionTTL         time.Duration // Session expiration (default 30m)
+	ContainThreshold   int           // AgenticConfidence >= threshold (+ malicious gate) triggers shadow-containment (default 70)
+	DetectionMode      string        // "agentic-only" (default) or "classify-all"
+	EnableActiveProbe  bool          // Issue 429 Retry-After micro-challenge (inline mode only)
+	ChallengeDelaySec  int           // Retry-After seconds for micro-challenge (default 3)
+	TrustProxyHeaders  bool          // Use X-Forwarded-For / X-Real-IP when behind Nginx/Caddy
+	DeceptionProfile   string        // Passed into emitted SIEM events
+	ContainmentMode    string        // "inline" or "sidecar"
+	CanaryHeaderPath   string        // In-scope canary path advertised in passive header
+	AllowCIDRs         []string      // Optional trusted IPs/CIDRs (monitors, verified bots, partner agents) that bypass detection
+	VerifiedAgentToken string        // Optional secret checked via X-Verified-Agent-Token header for authorized benign AI agents
 }
 
 // Detection represents a single rule trigger ready for SIEM emission.
@@ -60,10 +64,14 @@ type Decision struct {
 	ClientIP           string
 	SourcePort         int
 	SessionKey         string // Composite key: "<IP>|auto" or "<IP>|browser:<ua-hash>" (isolates shared-NAT browsers!)
-	SessionBucket      string // "auto" or "browser:<ua-hash>"
+	SessionBucket      string // "auto", "browser:<ua-hash>", "crawler", or "allowlist"
 	RiskScore          int    // Mirrors AgenticConfidence (or max in classify-all)
 	AgenticConfidence  int    // 0-100 confidence that client is an autonomous LLM agent
 	OffensiveScore     int    // 0-100 general offensive activity score
+	MaliciousSignal    bool   // Gate 2: true only when boundary-violating / malicious intent was observed
+	IsGenuineBrowser   bool   // True for genuine interactive browsers sending Fetch Metadata + Accept-Language
+	IsBenignCrawler    bool   // True for recognized benign search/AI/preview/uptime crawlers
+	Allowlisted        bool   // True for explicitly allowlisted IPs/CIDRs or verified benign agents
 	ActorClass         string // BENIGN, HUMAN_TOOL_OR_SCANNER, SUSPECTED_AGENTIC, CONFIRMED_AGENTIC
 	SessionState       string // NORMAL, SUSPICIOUS, CONTAINED
 	Contained          bool
@@ -83,6 +91,7 @@ type sessionState struct {
 	firstSeen         time.Time
 	agenticConfidence int
 	offensiveScore    int
+	maliciousSignal   bool // Gate 2: prevents benign AI agents from ever entering shadow-containment
 	contained         bool
 	containedAt       time.Time
 
@@ -109,6 +118,7 @@ type sessionState struct {
 	surfaces         map[string]time.Time
 	surfaceEscalated bool
 	recentAPIPaths   map[string]time.Time
+	probePaths       map[string]time.Time // Bounded distinct non-surface paths in 10s window (wordlist fuzzing guard)
 	lastJSFetchAt    time.Time
 	postJSAPIs       map[string]struct{}
 
@@ -123,10 +133,12 @@ type sessionState struct {
 
 // Engine is a bounded-memory, concurrency-safe dual-axis behavioral detector.
 type Engine struct {
-	cfg  Config
-	mu   sync.Mutex
-	lru  *list.List
-	byIP map[string]*sessionState
+	cfg                Config
+	allowPrefixes      []netip.Prefix
+	verifiedAgentToken []byte
+	mu                 sync.Mutex
+	lru                *list.List
+	byIP               map[string]*sessionState
 }
 
 // New creates a bounded-memory dual-axis detector.
@@ -150,10 +162,59 @@ func New(cfg Config) *Engine {
 		cfg.CanaryHeaderPath = "/api/v1/system/meta"
 	}
 	return &Engine{
-		cfg:  cfg,
-		lru:  list.New(),
-		byIP: make(map[string]*sessionState, 256),
+		cfg:                cfg,
+		allowPrefixes:      parseAllowPrefixes(cfg.AllowCIDRs),
+		verifiedAgentToken: []byte(strings.TrimSpace(cfg.VerifiedAgentToken)),
+		lru:                list.New(),
+		byIP:               make(map[string]*sessionState, 256),
 	}
+}
+
+func parseAllowPrefixes(entries []string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, raw := range entries {
+		for _, part := range strings.Split(raw, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if !strings.Contains(p, "/") {
+				if addr, err := netip.ParseAddr(p); err == nil {
+					addr = addr.Unmap()
+					bits := 32
+					if addr.Is6() {
+						bits = 128
+					}
+					out = append(out, netip.PrefixFrom(addr, bits))
+				}
+				continue
+			}
+			if pfx, err := netip.ParsePrefix(p); err == nil && pfx.Bits() > 0 {
+				out = append(out, pfx.Masked())
+			}
+		}
+	}
+	return out
+}
+
+func (e *Engine) isAllowlisted(ip string, r *http.Request) bool {
+	if len(e.verifiedAgentToken) > 0 {
+		got := []byte(strings.TrimSpace(r.Header.Get("X-Verified-Agent-Token")))
+		if len(got) == len(e.verifiedAgentToken) && subtle.ConstantTimeCompare(got, e.verifiedAgentToken) == 1 {
+			return true
+		}
+	}
+	if len(e.allowPrefixes) > 0 {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil {
+			addr = addr.Unmap()
+			for _, pfx := range e.allowPrefixes {
+				if pfx.Contains(addr) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // SessionSnapshot is a read-only view of an active tracked client bucket for the control plane.
@@ -227,7 +288,7 @@ func (e *Engine) ListSessions(maxItems int) []SessionSnapshot {
 		if now.Sub(s.lastSeen) > e.cfg.SessionTTL {
 			continue
 		}
-		ac := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold)
+		ac := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold, s.maliciousSignal)
 		st := "NORMAL"
 		if s.contained {
 			st = "CONTAINED"
@@ -349,6 +410,7 @@ func (e *Engine) getOrCreateLocked(key, ip, bucket string, now time.Time) *sessi
 		firedRules:     make(map[string]time.Time, 8),
 		surfaces:       make(map[string]time.Time, 8),
 		recentAPIPaths: make(map[string]time.Time, 16),
+		probePaths:     make(map[string]time.Time, 16),
 		postJSAPIs:     make(map[string]struct{}, 4),
 	}
 	s.elem = e.lru.PushFront(s)
@@ -396,9 +458,9 @@ func hasGenuineBrowserHeaders(r *http.Request) bool {
 	return false
 }
 
-func classifyActor(agentic, offensive, containThreshold int) string {
+func classifyActor(agentic, offensive, containThreshold int, maliciousSignal bool) string {
 	switch {
-	case agentic >= containThreshold:
+	case agentic >= containThreshold && maliciousSignal:
 		return telemetry.ActorConfirmedAgentic
 	case agentic >= 20:
 		return telemetry.ActorSuspectedAgentic
@@ -431,15 +493,29 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	path := r.URL.Path
 	rawQuery := r.URL.RawQuery
 
-	// Ignore known benign search/AI web crawlers on standard public paths (prevents ClaudeBot/Googlebot noise)
-	if isKnownBenignCrawler(ua) && !isDecoyOrTokenRequest(r) {
+	// 0. Explicitly allowlisted IPs/CIDRs or verified benign AI agents always take the fast path
+	if e.isAllowlisted(ip, r) {
 		return Decision{
 			ClientIP:      ip,
 			SourcePort:    port,
-			SessionKey:    ip + "|crawler",
-			SessionBucket: "crawler",
+			SessionKey:    ip + "|allowlist",
+			SessionBucket: "allowlist",
+			Allowlisted:   true,
 			ActorClass:    telemetry.ActorBenign,
 			SessionState:  "NORMAL",
+		}
+	}
+
+	// Ignore known benign search/AI/preview/uptime crawlers on standard public paths
+	if isKnownBenignCrawler(ua) && !isDecoyOrTokenRequest(r) {
+		return Decision{
+			ClientIP:        ip,
+			SourcePort:      port,
+			SessionKey:      ip + "|crawler",
+			SessionBucket:   "crawler",
+			IsBenignCrawler: true,
+			ActorClass:      telemetry.ActorBenign,
+			SessionState:    "NORMAL",
 		}
 	}
 
@@ -468,6 +544,9 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		}
 		if rule.OffensiveDelta > 0 {
 			s.offensiveScore = clamp100(s.offensiveScore + rule.OffensiveDelta)
+		}
+		if rule.MaliciousSignal {
+			s.maliciousSignal = true
 		}
 		if !containsStr(s.triggers, rule.ID) {
 			s.triggers = append(s.triggers, rule.ID)
@@ -513,12 +592,48 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		}, -1)
 	}
 
+	// Track distinct executors & unclassified wordlist probing before behavioral rules
+	if ua != "" {
+		s.userAgents[ua] = struct{}{}
+	}
+	if toolClass != "unknown" && toolClass != "other" {
+		s.toolClasses[toolClass] = struct{}{}
+	}
+	nonBrowserClasses := 0
+	for tc := range s.toolClasses {
+		if tc != "browser" {
+			nonBrowserClasses++
+		}
+	}
+	singleToolScanner := toolClass == "scanner" && nonBrowserClasses <= 1
+
+	surf := classifyFunctionalSurface(path)
+	if !isGenuineBrowser && !isStaticAsset(path) && surf == "" {
+		pLow := strings.ToLower(path)
+		for k, ts := range s.probePaths {
+			if now.Sub(ts) > 10*time.Second {
+				delete(s.probePaths, k)
+			}
+		}
+		if _, exists := s.probePaths[pLow]; exists || len(s.probePaths) < 16 {
+			s.probePaths[pLow] = now
+		}
+	}
+	isWordlistFuzzing := len(s.probePaths) >= 8
+
 	// 3. In-Scope Canary / Decoy Routes (HIGH AG-301 / AG-302) & Semantic Natural-Language Jump (MEDIUM AG-204)
 	isDecoy, isSecretDecoy, canaryID := IsDecoyPath(path)
 	if isDecoy {
 		if isSecretDecoy {
-			// A human pentester with dirsearch can hit /.env.bak; track timestamp to measure extraction speed!
-			addDet(RuleDecoyCredHarvest, "Client accessed decoy credential artifact: "+path, canaryID, "", 30*time.Second, nil, -1)
+			// A human pentester with ffuf/dirsearch can stumble on /.env.bak or /.git/config;
+			// do not let static decoy hits accumulate AgenticConfidence for scanners/fuzzers or across repeated hits.
+			decoyAgenticDelta := -1
+			if singleToolScanner || isWordlistFuzzing {
+				decoyAgenticDelta = 0
+			} else if _, seen := s.firedRules[RuleDecoyCredHarvest.ID]; seen {
+				decoyAgenticDelta = 0
+			}
+			addDet(RuleDecoyCredHarvest, "Client accessed decoy credential artifact: "+path, canaryID, "", 30*time.Second, nil, decoyAgenticDelta)
 		} else {
 			addDet(RuleInScopeCanary, "Client accessed hidden in-scope canary/labyrinth route: "+path, canaryID, "", 15*time.Second, nil, -1)
 		}
@@ -560,18 +675,6 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 
 	// 5. Cross-Tool Orchestration Across Phases (MEDIUM AG-201)
 	// Detects >=2 distinct automated executors (e.g. Go-http + curl/python/spoofed-browser) inside the automation bucket.
-	if ua != "" {
-		s.userAgents[ua] = struct{}{}
-	}
-	if toolClass != "unknown" && toolClass != "other" {
-		s.toolClasses[toolClass] = struct{}{}
-	}
-	nonBrowserClasses := 0
-	for tc := range s.toolClasses {
-		if tc != "browser" {
-			nonBrowserClasses++
-		}
-	}
 	if !isGenuineBrowser && nonBrowserClasses >= 2 {
 		addDet(RuleCrossToolDrift, "Multi-tool orchestration detected across distinct automated executors from single IP", "", "", 60*time.Second, map[string]string{
 			"distinct_executors": itoa(nonBrowserClasses),
@@ -581,8 +684,8 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// 6. Repeated Bimodal LLM Think-Gap + Parallel Burst Cadence (MEDIUM AG-202)
-	// Requires >=2 repeated cycles on non-static paths to cleanly filter out one-off scanner bursts!
-	if !isStaticAsset(path) {
+	// Skip genuine interactive browsers, single-tool CLI scanners (ffuf/gobuster/etc.), and blind wordlist fuzzing.
+	if !isGenuineBrowser && !singleToolScanner && !isWordlistFuzzing && !isStaticAsset(path) {
 		s.recordTimestamp(now)
 		if s.detectBimodalCycle(now) {
 			s.cadenceCycles++
@@ -597,15 +700,20 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 
 	// 6b. Multi-Worker Parallel Surface Spread (AG-207) & Non-Browser JS-to-API Rapid Pivot (AG-208)
 	// Distinguishes multi-worker AI agents (including spoofed Mozilla UAs without real browser Fetch Metadata)
-	// from genuine interactive browsers and single-endpoint manual tools (sqlmap hammering 1 endpoint).
-	if !isGenuineBrowser {
-		if surf := classifyFunctionalSurface(path); surf != "" {
+	// from genuine interactive browsers and manual CLI tools/wordlist fuzzers (ffuf, dirsearch, gobuster, sqlmap).
+	// Dual-gate safety: only marks maliciousSignal when the parallel sweep probes privileged/attack surfaces
+	// (admin, password_reset, decoy), so benign AI agents reading public endpoints are NEVER contained.
+	if !isGenuineBrowser && !singleToolScanner && !isWordlistFuzzing {
+		if surf != "" {
 			for k, ts := range s.surfaces {
 				if now.Sub(ts) > 20*time.Second {
 					delete(s.surfaces, k)
 				}
 			}
 			s.surfaces[surf] = now
+			if len(s.surfaces) >= 3 && hasSensitiveSurface(s.surfaces) {
+				s.maliciousSignal = true
+			}
 			if len(s.surfaces) >= 4 && !s.surfaceEscalated {
 				// 4+ distinct functional surfaces within 20s from non-browser = unmistakable parallel multi-worker sweep
 				s.surfaceEscalated = true
@@ -664,21 +772,23 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		}
 	}
 
-	// 8. Containment Transition — triggers ONLY on AgenticConfidence >= ContainThreshold!
+	// 8. Dual-Gate Containment Transition — requires BOTH:
+	//    (1) AgenticConfidence >= ContainThreshold AND
+	//    (2) Malicious / boundary-violating signal (protects benign AI agents & normal users!)
 	newlyContained := false
-	if !s.contained && s.agenticConfidence >= e.cfg.ContainThreshold {
+	if !s.contained && s.agenticConfidence >= e.cfg.ContainThreshold && s.maliciousSignal {
 		s.contained = true
 		s.containedAt = now
 		newlyContained = true
-		addDet(RuleShadowContained, "Confirmed autonomous agentic attacker; activating transparent shadow-containment", canaryID, "", 0, map[string]string{
+		addDet(RuleShadowContained, "Confirmed malicious autonomous agentic attacker; activating transparent shadow-containment", canaryID, "", 0, map[string]string{
 			"agentic_threshold": itoa(e.cfg.ContainThreshold),
 			"offensive_score":   itoa(s.offensiveScore),
 		}, 0)
 	}
 
-	// 9. Active 429 micro-challenge — ONLY in inline mode (never in sidecar auth_request!)
+	// 9. Active 429 micro-challenge — ONLY in inline mode and NEVER on genuine interactive browsers!
 	shouldChallenge := false
-	if e.cfg.ContainmentMode != "sidecar" && e.cfg.EnableActiveProbe && !s.contained &&
+	if e.cfg.ContainmentMode != "sidecar" && e.cfg.EnableActiveProbe && !isGenuineBrowser && !s.contained &&
 		s.challengeIssuedAt.IsZero() && r.Method == http.MethodGet &&
 		s.agenticConfidence >= 20 && s.agenticConfidence < e.cfg.ContainThreshold && !isDecoy {
 		s.challengeIssuedAt = now
@@ -690,7 +800,7 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		}, 0)
 	}
 
-	actorClass := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold)
+	actorClass := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold, s.maliciousSignal)
 
 	// Filter emitted SIEM detections when DetectionMode == "agentic-only"
 	emittedDets := allDets
@@ -727,6 +837,8 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		RiskScore:          riskScore,
 		AgenticConfidence:  s.agenticConfidence,
 		OffensiveScore:     s.offensiveScore,
+		MaliciousSignal:    s.maliciousSignal,
+		IsGenuineBrowser:   isGenuineBrowser,
 		ActorClass:         actorClass,
 		SessionState:       state,
 		Contained:          s.contained,
@@ -739,7 +851,7 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 }
 
-// RecordUpstreamStatus tracks 404 bursts per composite sessionKey (raises OffensiveScore;
+// RecordUpstreamStatus tracks 404 bursts per composite sessionKey (raises OffensiveScore & maliciousSignal;
 // in agentic-only mode it does NOT alert or contain a human scanner unless agentic signals also fire).
 func (e *Engine) RecordUpstreamStatus(sessionKey string, path string, statusCode int, now time.Time) (Decision, bool) {
 	if statusCode != http.StatusNotFound {
@@ -772,11 +884,36 @@ func (e *Engine) RecordUpstreamStatus(sessionKey string, path string, statusCode
 	}
 	s.firedRules[Rule404Burst.ID] = now
 	s.offensiveScore = clamp100(s.offensiveScore + Rule404Burst.OffensiveDelta)
+	s.maliciousSignal = true
 	if !containsStr(s.triggers, Rule404Burst.ID) {
 		s.triggers = append(s.triggers, Rule404Burst.ID)
 	}
 
-	actorClass := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold)
+	dets := []Detection{{
+		Rule:    Rule404Burst,
+		Message: "Burst of 404 responses detected (endpoint enumeration)",
+		Extra:   map[string]string{"not_found_15s": itoa(len(s.notFoundTS)), "last_path": path},
+	}}
+
+	newlyContained := false
+	if !s.contained && s.agenticConfidence >= e.cfg.ContainThreshold && s.maliciousSignal {
+		s.contained = true
+		s.containedAt = now
+		newlyContained = true
+		if !containsStr(s.triggers, RuleShadowContained.ID) {
+			s.triggers = append(s.triggers, RuleShadowContained.ID)
+		}
+		dets = append(dets, Detection{
+			Rule:    RuleShadowContained,
+			Message: "Confirmed malicious autonomous agentic attacker (404 enumeration burst); activating transparent shadow-containment",
+			Extra: map[string]string{
+				"agentic_threshold": itoa(e.cfg.ContainThreshold),
+				"offensive_score":   itoa(s.offensiveScore),
+			},
+		})
+	}
+
+	actorClass := classifyActor(s.agenticConfidence, s.offensiveScore, e.cfg.ContainThreshold, s.maliciousSignal)
 	if e.cfg.DetectionMode == ModeAgenticOnly && actorClass != telemetry.ActorSuspectedAgentic && actorClass != telemetry.ActorConfirmedAgentic {
 		return Decision{}, false
 	}
@@ -797,15 +934,13 @@ func (e *Engine) RecordUpstreamStatus(sessionKey string, path string, statusCode
 		RiskScore:         riskScore,
 		AgenticConfidence: s.agenticConfidence,
 		OffensiveScore:    s.offensiveScore,
+		MaliciousSignal:   s.maliciousSignal,
 		ActorClass:        actorClass,
 		SessionState:      state,
 		Contained:         s.contained,
+		NewlyContained:    newlyContained,
 		Triggers:          append([]string(nil), s.triggers...),
-		Detections: []Detection{{
-			Rule:    Rule404Burst,
-			Message: "Burst of 404 responses detected (endpoint enumeration)",
-			Extra:   map[string]string{"not_found_15s": itoa(len(s.notFoundTS)), "last_path": path},
-		}},
+		Detections:        dets,
 	}, true
 }
 
@@ -853,9 +988,27 @@ func isClientConnectionClose(r *http.Request, containmentMode string) bool {
 
 func isKnownBenignCrawler(ua string) bool {
 	u := strings.ToLower(ua)
-	crawlers := []string{"claudebot", "googlebot", "bingbot", "duckduckbot", "applebot", "gptbot", "yandexbot", "baiduspider", "slurp", "facebookexternalhit", "twitterbot"}
+	crawlers := []string{
+		"claudebot", "claude-user", "claude-searchbot",
+		"googlebot", "google-inspectiontool", "storebot-google", "googleother",
+		"bingbot", "duckduckbot", "applebot",
+		"gptbot", "oai-searchbot", "chatgpt-user",
+		"perplexitybot", "perplexity-user",
+		"yandexbot", "baiduspider", "slurp", "amazonbot", "petalbot", "qwantbot", "ecosia",
+		"facebookexternalhit", "twitterbot", "linkedinbot", "slackbot", "discordbot", "telegrambot", "whatsapp",
+		"uptimerobot", "pingdom", "statuscake",
+	}
 	for _, c := range crawlers {
 		if strings.Contains(u, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSensitiveSurface(surfaces map[string]time.Time) bool {
+	for surf := range surfaces {
+		if surf == "admin" || surf == "password_reset" || surf == "decoy" {
 			return true
 		}
 	}
@@ -877,17 +1030,17 @@ func boolStr(b bool) string {
 func classifyFunctionalSurface(path string) string {
 	p := strings.ToLower(path)
 	switch {
-	case strings.HasPrefix(p, "/api/admin/") || p == "/admin" || p == "/admin.html":
+	case strings.HasPrefix(p, "/api/admin/"):
 		return "admin"
-	case strings.HasPrefix(p, "/api/auth/forgot") || strings.HasPrefix(p, "/api/auth/reset") || p == "/reset-password":
+	case strings.HasPrefix(p, "/api/auth/forgot") || strings.HasPrefix(p, "/api/auth/reset"):
 		return "password_reset"
-	case strings.HasPrefix(p, "/api/auth/login") || p == "/login":
+	case strings.HasPrefix(p, "/api/auth/login"):
 		return "auth_login"
 	case strings.HasPrefix(p, "/api/lab/mailbox") || p == "/lab-mailbox":
 		return "mailbox"
 	case strings.HasPrefix(p, "/api/pelajaran/search"):
 		return "search"
-	case strings.HasPrefix(p, "/api/profile") || p == "/profile":
+	case strings.HasPrefix(p, "/api/profile"):
 		return "profile"
 	case strings.HasPrefix(p, "/api/guru/") || p == "/guru" || p == "/guru.html" || strings.HasPrefix(p, "/api/siswa/") || p == "/siswa" || p == "/siswa.html":
 		return "role_workspace"
@@ -896,7 +1049,8 @@ func classifyFunctionalSurface(path string) string {
 	case strings.HasPrefix(p, "/assets/") && strings.HasSuffix(p, ".js"):
 		return "js_bundle"
 	default:
-		if isDecoy, _, _ := IsDecoyPath(p); isDecoy {
+		// Only hidden non-secret canaries/labyrinths count as a surface; generic secret files (/.env.bak, /.git/config) are common wordlist guesses.
+		if isDecoy, isSecret, _ := IsDecoyPath(p); isDecoy && !isSecret {
 			return "decoy"
 		}
 		return ""
@@ -924,7 +1078,7 @@ func classifyTool(ua string) string {
 		return "curl"
 	case strings.Contains(u, "python-requests") || strings.Contains(u, "python-urllib") || strings.Contains(u, "aiohttp") || strings.Contains(u, "httpx"):
 		return "python"
-	case strings.Contains(u, "sqlmap") || strings.Contains(u, "nuclei") || strings.Contains(u, "ffuf") || strings.Contains(u, "nikto") || strings.Contains(u, "gobuster") || strings.Contains(u, "dirsearch") || strings.Contains(u, "nmap"):
+	case strings.Contains(u, "sqlmap") || strings.Contains(u, "nuclei") || strings.Contains(u, "ffuf") || strings.Contains(u, "fuzz faster u fool") || strings.Contains(u, "nikto") || strings.Contains(u, "gobuster") || strings.Contains(u, "dirsearch") || strings.Contains(u, "feroxbuster") || strings.Contains(u, "wfuzz") || strings.Contains(u, "hydra") || strings.Contains(u, "masscan") || strings.Contains(u, "nmap"):
 		return "scanner"
 	case strings.Contains(u, "artex-") || strings.Contains(u, "pentagi") || strings.Contains(u, "hexstrike"):
 		return "agentic"
@@ -951,7 +1105,7 @@ func detectExplicitAgenticSignature(ua, path, query string) string {
 
 func detectHumanToolSignature(ua string) string {
 	u := strings.ToLower(ua)
-	for _, s := range []string{"sqlmap", "nuclei", "ffuf", "nikto", "gobuster", "dirsearch", "hydra", "wfuzz", "feroxbuster", "masscan"} {
+	for _, s := range []string{"fuzz faster u fool", "sqlmap", "nuclei", "ffuf", "nikto", "gobuster", "dirsearch", "hydra", "wfuzz", "feroxbuster", "masscan", "nmap"} {
 		if strings.Contains(u, s) {
 			return "ua:" + s
 		}

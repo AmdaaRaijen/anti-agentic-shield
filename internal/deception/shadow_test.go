@@ -59,11 +59,17 @@ func TestShadowTwinAutoLearnsAnyWebsite(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Sign In - NovaCloud") || strings.Contains(body, "strip-me") || !strings.Contains(body, "nwp_s26_") {
 		t.Fatalf("shadow /login did not mimic/sanitize properly: status=%d body=%s", res.StatusCode, body)
 	}
+	if !strings.Contains(rec.Header().Get("X-Robots-Tag"), "noindex") {
+		t.Fatalf("expected X-Robots-Tag noindex on shadow HTML response, got %q", rec.Header().Get("X-Robots-Tag"))
+	}
 
 	// Verify shadow-served /api/admin/users uses learned FastAPI {"detail": "..."} style!
 	recAPI := httptest.NewRecorder()
 	reqAPI := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
 	eng.Serve(recAPI, reqAPI, "10.0.0.5", true)
+	if !strings.Contains(recAPI.Header().Get("X-Robots-Tag"), "noindex") {
+		t.Fatalf("expected X-Robots-Tag noindex on shadow API response, got %q", recAPI.Header().Get("X-Robots-Tag"))
+	}
 	var apiResp map[string]any
 	if err := json.Unmarshal(recAPI.Body.Bytes(), &apiResp); err != nil {
 		t.Fatalf("invalid json: %v", err)

@@ -1,6 +1,8 @@
-# Complete Usage & Real-Time SIEM Monitoring Guide
+# Real-Time SIEM Monitoring & Operations Guide
 
-This guide covers installing, operating, monitoring **real-time SIEM detections**, integrating with external SIEM stacks (Wazuh, Elastic/ELK, Splunk, QRadar, Syslog), configuring the **Auto-Learning Shadow Twin**, and running controlled A/B experiments against autonomous agentic frameworks (ARTEX, PentAGI, CAIRN, etc.).
+This guide covers operating and monitoring **real-time SIEM detections**, integrating with external SIEM stacks (Wazuh, Elastic/ELK, Splunk, QRadar, Syslog), tuning the **Auto-Learning Shadow Twin**, and running controlled A/B experiments against autonomous agentic frameworks (ARTEX, PentAGI, CAIRN, etc.).
+
+> For build instructions, systemd setup, Nginx sidecar configuration, upgrades, and uninstallation, see [INSTALLATION.md](INSTALLATION.md).
 
 ---
 
@@ -155,7 +157,7 @@ shield [flags]
   -max-tarpit-conns int      Hard cap on concurrent tarpit connections (default 200)
   -mimic-config string       Optional JSON file overriding Shadow Twin branding, token prefix, and custom API responses
   -warmup-url string         Optional URL to auto-learn Shadow Twin HTML/CSS/JSON style at startup (defaults to -upstream in inline mode)
-  -warmup-host string        Optional Host header for -warmup-url (e.g. lab.amda23.my.id when warming up via 127.0.0.1)
+  -warmup-host string        Optional Host header for -warmup-url (e.g. your-domain.example.com when warming up via 127.0.0.1)
   -trust-proxy               Trust X-Forwarded-For / X-Real-IP headers (required in sidecar mode behind Nginx)
   -disable-canary-header     Disable passive RFC Link header injection in inline mode
   -siem-log string           ECS 8.11 JSONL output path (default "logs/siem-events.jsonl")
@@ -273,8 +275,8 @@ Every SIEM event includes `anti_agentic.actor_class`, `anti_agentic.agentic_conf
   ```
 * **Install or remove standalone SSL (after turning off Cloudflare reverse-proxy to DNS Only):**
   ```bash
-  sudo bash setup-ssl.sh --domain lab.amda23.my.id --email admin@amda23.my.id
-  sudo bash setup-ssl.sh --domain lab.amda23.my.id --disable
+  sudo bash setup-ssl.sh --domain your-domain.example.com --email admin@example.com
+  sudo bash setup-ssl.sh --domain your-domain.example.com --disable
   ```
 * **Rebuild static Linux binaries from Windows after modifying Go source:**
   ```powershell

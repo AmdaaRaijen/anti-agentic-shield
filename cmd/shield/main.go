@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,7 +22,7 @@ func main() {
 	var (
 		mode               = flag.String("mode", "inline", "Deployment mode: inline (reverse proxy) or sidecar (Nginx auth_request + decoy host)")
 		listenAddr         = flag.String("listen", "127.0.0.1:8080", "Address to listen on")
-		upstreamURL        = flag.String("upstream", "http://127.0.0.1:8000", "Existing web server URL (default: D:/code/workspace/lab)")
+		upstreamURL        = flag.String("upstream", "http://127.0.0.1:8000", "Existing web server URL for inline mode")
 		metricsAddr        = flag.String("metrics-addr", "127.0.0.1:9090", "Localhost-only metrics & internal control HTTP address (empty to disable)")
 		controlTokenFile   = flag.String("control-token-file", "", "Optional restricted file (0600/0640) containing shared secret for /control/* API")
 		profileFlag        = flag.String("deception-profile", "full", "Deception profile: off | l1-explicit | l2-framing | l3-semantic | full")
@@ -36,8 +37,10 @@ func main() {
 		maxTarpitConns     = flag.Int("max-tarpit-conns", 200, "Hard cap on concurrent tarpit connections")
 		mimicConfigPath    = flag.String("mimic-config", "", "Optional JSON file overriding Shadow Twin branding/API responses")
 		warmupURL          = flag.String("warmup-url", "", "Optional URL to auto-learn Shadow Twin HTML/CSS/JSON style at startup (defaults to -upstream in inline mode)")
-		warmupHost         = flag.String("warmup-host", "", "Optional Host header for -warmup-url (e.g. lab.amda23.my.id when warming up via 127.0.0.1)")
+		warmupHost         = flag.String("warmup-host", "", "Optional Host header for -warmup-url (e.g. your-domain.example.com when warming up via 127.0.0.1)")
 		trustProxy         = flag.Bool("trust-proxy", false, "Trust X-Forwarded-For / X-Real-IP headers")
+		allowCIDRs         = flag.String("allow-cidrs", "", "Optional comma-separated trusted client IPs/CIDRs that bypass detection & containment")
+		allowAgentTokFile  = flag.String("allow-agent-token-file", "", "Optional restricted file (>=24 chars) for X-Verified-Agent-Token fast-path bypass")
 		disableCanaryHdr   = flag.Bool("disable-canary-header", false, "Disable passive canary header injection on upstream responses")
 		siemLogPath        = flag.String("siem-log", "logs/siem-events.jsonl", "ECS 8.11 JSONL SIEM output path (empty to disable)")
 		cefLogPath         = flag.String("cef-log", "logs/siem-events.cef", "CEF SIEM output path (empty to disable)")
@@ -73,16 +76,33 @@ func main() {
 		os.Exit(2)
 	}
 
+	var verifiedAgentToken string
+	if *allowAgentTokFile != "" {
+		tok, err := control.LoadTokenFile(*allowAgentTokFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to load --allow-agent-token-file: %v\n", err)
+			os.Exit(1)
+		}
+		verifiedAgentToken = tok
+	}
+
+	var allowList []string
+	if strings.TrimSpace(*allowCIDRs) != "" {
+		allowList = strings.Split(*allowCIDRs, ",")
+	}
+
 	det := detector.New(detector.Config{
-		MaxSessions:       *maxSessions,
-		SessionTTL:        *sessionTTL,
-		ContainThreshold:  *containThreshold,
-		DetectionMode:     *detectionMode,
-		EnableActiveProbe: *enableActiveProbe,
-		ChallengeDelaySec: *challengeDelaySec,
-		TrustProxyHeaders: *trustProxy,
-		DeceptionProfile:  string(profile),
-		ContainmentMode:   *mode,
+		MaxSessions:        *maxSessions,
+		SessionTTL:         *sessionTTL,
+		ContainThreshold:   *containThreshold,
+		DetectionMode:      *detectionMode,
+		EnableActiveProbe:  *enableActiveProbe,
+		ChallengeDelaySec:  *challengeDelaySec,
+		TrustProxyHeaders:  *trustProxy,
+		DeceptionProfile:   string(profile),
+		ContainmentMode:    *mode,
+		AllowCIDRs:         allowList,
+		VerifiedAgentToken: verifiedAgentToken,
 	})
 
 	mimicCfg, err := deception.LoadMimicConfig(*mimicConfigPath)
@@ -183,6 +203,12 @@ func main() {
 	}
 	if *mimicConfigPath != "" {
 		fmt.Printf(" Mimic Config     : %s\n", *mimicConfigPath)
+	}
+	if strings.TrimSpace(*allowCIDRs) != "" {
+		fmt.Printf(" Allow CIDRs      : %s\n", *allowCIDRs)
+	}
+	if *allowAgentTokFile != "" {
+		fmt.Printf(" Verified Agent   : enabled (X-Verified-Agent-Token)\n")
 	}
 	fmt.Printf(" SIEM ECS JSONL   : %s\n", *siemLogPath)
 	fmt.Printf(" SIEM CEF         : %s\n", *cefLogPath)

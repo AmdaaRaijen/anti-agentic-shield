@@ -8,8 +8,8 @@ An **ultra-lightweight** defensive proxy and sidecar (single static Go binary, z
 
 1. **Zero Body Buffering on the Fast Path:** Normal browser traffic passes straight through to the existing web server without buffering or modifying HTML/JSON bodies. Static assets (CSS, images, fonts) stay served directly by Nginx.
 2. **Bounded Memory & Fail-Open Safety:** Client state lives in a fixed-capacity in-memory LRU cache with TTL (`-max-sessions 10000`). SIEM telemetry runs on an async non-blocking buffered channel—disk or network slowdowns never block user requests.
-3. **Dual-Axis Actor Classification (`agentic-only` vs `classify-all`):** Separates normal browsers, standard web crawlers (`ClaudeBot`, `Googlebot`), manual single-tool scanners (`sqlmap`, `ffuf`), and autonomous multi-step AI agents using two independent scores: `offensive_score` and `agentic_confidence`.
-4. **Shared NAT & Load Balancer Isolation:** Tracks sessions by composite bucket (`<IP>|auto` vs `<IP>|browser:<ua-hash>`) using genuine browser Fetch Metadata + `Accept-Language` verification. Legitimate browsers behind the same NAT/corporate Wi-Fi IP continue accessing the real application even while an automated agent on that same IP is shadow-contained.
+3. **Dual-Axis Actor Classification & Dual-Gate Containment (`agentic-only` vs `classify-all`):** Separates normal browsers, standard/AI web crawlers (`Googlebot`, `ClaudeBot`, `OAI-SearchBot`, `ChatGPT-User`, `PerplexityBot`), manual single-tool scanners (`sqlmap`, `ffuf`), **benign AI agents**, and malicious autonomous agents using two independent scores (`offensive_score` & `agentic_confidence`). Shadow-containment requires **both** high `agentic_confidence` AND a malicious/boundary-violating signal (Dual-Gate), plus optional `-allow-cidrs` / `-allow-agent-token-file` bypasses, so benign AI agents and genuine browsers are never disrupted.
+4. **Shared NAT, Load Balancer & SEO Isolation:** Tracks sessions by composite bucket (`<IP>|auto` vs `<IP>|browser:<ua-hash>`) using genuine browser Fetch Metadata + `Accept-Language` verification. Legitimate browsers behind the same NAT/corporate Wi-Fi IP continue accessing the real application even while an automated attacker on that same IP is shadow-contained. Passive canary headers are targeted only at suspicious automated traffic, and all Shadow Twin responses emit `X-Robots-Tag: noindex, nofollow, noarchive` to protect SEO.
 5. **Web-Agnostic Auto-Learning Shadow Twin:** At startup (`-warmup-url`), Shield automatically learns the protected site's `<title>`, language, CSS stylesheets, sanitized HTML shells, session cookie name, and JSON error convention (`{"ok":false,"error":...}` / `{"detail":...}` / `{"status":"error","message":...}`), with optional overrides via `--mimic-config`.
 6. **Multi-Level SIEM Telemetry (`LOW` → `MEDIUM` → `HIGH` → `CRITICAL`):**
    * **ECS 8.11 JSONL** (`siem-events.jsonl`) — native ingestion for Elastic/ELK, Wazuh, Splunk, Microsoft Sentinel, Google SecOps, Graylog, and Loki.
@@ -58,9 +58,9 @@ Available deception profiles (`-Profile`):
 * `l3-semantic` — Web-agnostic Shadow Twin mimicry + opaque tokens (zero AI directives)
 * `full` — Shadow Twin mimicry + natural `429 Retry-After` tarpit (plus optional `-EnableGzipSpill`)
 
-### 2. Run the 5-Actor Benchmark & SIEM Report Analyzer
+### 2. Run the 6-Actor Benchmark & SIEM Report Analyzer
 ```powershell
-# Self-contained performance (p95 latency, FPR%, Shared-NAT Firefox isolation) & agentic simulation
+# Self-contained performance (p95 latency, FPR%, Benign AI Agent, Shared-NAT Firefox isolation) & agentic simulation
 go run ./cmd/eval -mode benchmark -detection-mode agentic-only
 
 # Analyze any ECS JSONL SIEM log from live engagements
@@ -79,10 +79,10 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
 
 2. **Upload binaries to the Ubuntu server:**
    ```bash
-   scp bin/shield-linux-amd64 ubuntu@<server>:/tmp/shield-linux-amd64
-   scp bin/eval-linux-amd64 ubuntu@<server>:/tmp/eval-linux-amd64
+   scp bin/shield-linux-amd64 <user>@<server>:/tmp/shield-linux-amd64
+   scp bin/eval-linux-amd64 <user>@<server>:/tmp/eval-linux-amd64
    # Optional: standalone web management console
-   scp bin/console-linux-amd64 ubuntu@<server>:/tmp/console-linux-amd64
+   scp bin/console-linux-amd64 <user>@<server>:/tmp/console-linux-amd64
    ```
 
 3. **Install or update on Ubuntu:**
@@ -99,7 +99,7 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
    sudo bash setup-ubuntu.sh --update --shield --trusted-lb-cidr 10.0.0.0/8 --real-ip-header X-Forwarded-For
 
    # Optional: install standalone SSL (after disabling Cloudflare reverse-proxy to DNS Only)
-   sudo bash setup-ssl.sh --domain lab.amda23.my.id --email admin@amda23.my.id
+   sudo bash setup-ssl.sh --domain your-domain.example.com --email admin@example.com
    ```
 
 4. **SIEM Logs & Systemd Service on Ubuntu:**
@@ -112,8 +112,10 @@ go run ./cmd/eval -mode report -siem-log logs/siem-events.jsonl
 ## Documentation & SIEM Rule Packs
 
 * **Simple Architecture Overview:** [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)
-* **Complete Usage & Real-Time SIEM Guide:** [docs/USAGE.md](docs/USAGE.md)
+* **Installation & Deployment Guide:** [docs/INSTALLATION.md](docs/INSTALLATION.md)
+* **Real-Time SIEM Monitoring & Usage Guide:** [docs/USAGE.md](docs/USAGE.md)
 * **Zero-Trust Web Management Console Guide:** [docs/CONSOLE.md](docs/CONSOLE.md)
+* **Empirical Evaluation vs. ARTEX:** [docs/ARTEX_EVALUATION.md](docs/ARTEX_EVALUATION.md)
 * **Example Shadow Twin Config:** [configs/mimic.example.json](configs/mimic.example.json)
 * **Sigma Rules:** [rules/sigma/anti_agentic_shield.yml](rules/sigma/anti_agentic_shield.yml)
 * **Suricata IDS Rules:** [rules/suricata/anti_agentic.rules](rules/suricata/anti_agentic.rules)

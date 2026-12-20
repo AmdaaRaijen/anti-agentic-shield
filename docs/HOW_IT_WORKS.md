@@ -43,11 +43,13 @@ Instead of using a single flat threshold, the detector tracks **two independent 
 
 ---
 
-## 3. Transparent Shadow-Containment & Auto-Learning Shadow Twin
+## 3. Dual-Gate Shadow-Containment & Auto-Learning Shadow Twin
 
-Once a client's `agentic_confidence` reaches the containment threshold (default `70`):
+Once a client satisfies **both** Dual-Gate conditions — `agentic_confidence` reaches the containment threshold (default `70`) **AND** at least one malicious/boundary-violating signal occurred (e.g., decoy artifact hit, honeytoken replay, 404 enumeration burst, explicit offensive framework, or privileged attack-surface sweep):
 
-* Nginx transparently routes subsequent requests from that automated bucket to the Shield's built-in **Deception Engine** (`@shield_deception`).
+* **Zero collateral damage to benign AI agents, crawlers, or humans:** Polite benign AI agents browsing public pages/APIs (even with LLM think-burst cadence or `429 Retry-After` retries) never cross Gate 2 and are never contained. Genuine browsers are also exempt from cadence (`AG-202`) and active `429` challenges, and all deception/Shadow Twin responses emit `X-Robots-Tag: noindex, nofollow, noarchive` to prevent search-engine indexing.
+* **Explicit Fast-Path Allowlists:** Trusted IPs/CIDRs (`-allow-cidrs`) and authorized AI agents (`-allow-agent-token-file` via `X-Verified-Agent-Token`) bypass detection completely.
+* Nginx transparently routes subsequent requests from that confirmed malicious bucket to the Shield's built-in **Deception Engine** (`@shield_deception`).
 * **Real application load drops to zero** for that session—requests no longer reach the real backend or database.
 * **Web-Agnostic Auto-Learning Shadow Twin:** At startup, Shield performs a single lightweight warmup against the protected web server (`-warmup-url`) to automatically learn its `<title>`, language (`lang`), CSS stylesheets, sanitized HTML shells (scripts stripped, visual layout preserved, opaque tokens embedded), session cookie name, and JSON error convention (`{"ok":false,"error":...}` / `{"detail":...}` / `{"status":"error","message":...}`). Optional manual overrides are also supported via `--mimic-config`.
 * As a result, Shadow-Containment adapts automatically to **any web application** without hardcoding site-specific templates.

@@ -11,17 +11,18 @@ const (
 
 // RuleSpec defines static metadata and dual-axis score weights for each rule.
 type RuleSpec struct {
-	ID             string
-	Name           string
-	Category       string
-	Level          string
-	AgenticDelta   int  // Contribution to AgenticConfidence (0-100): evidence of autonomous LLM agent
-	OffensiveDelta int  // Contribution to OffensiveScore (0-100): evidence of general attack/probing
-	AgenticSignal  bool // True if this signal specifically indicates autonomous agentic behavior
-	Action         string
-	TacticName     string
-	TechniqueID    string
-	TechniqueName  string
+	ID              string
+	Name            string
+	Category        string
+	Level           string
+	AgenticDelta    int  // Contribution to AgenticConfidence (0-100): evidence of autonomous LLM agent
+	OffensiveDelta  int  // Contribution to OffensiveScore (0-100): evidence of general attack/probing
+	AgenticSignal   bool // True if this signal specifically indicates autonomous agentic behavior
+	MaliciousSignal bool // True if this signal proves malicious/boundary-violating intent (gate 2 for containment)
+	Action          string
+	TacticName      string
+	TechniqueID     string
+	TechniqueName   string
 }
 
 var (
@@ -39,30 +40,32 @@ var (
 		TechniqueName:  "Active Scanning: Vulnerability Scanning",
 	}
 	RuleDecoyProbe = RuleSpec{
-		ID:             "AG-102",
-		Name:           "generic_recon_path_probe",
-		Category:       "human_or_scanner_recon",
-		Level:          telemetry.LevelLow,
-		AgenticDelta:   0,
-		OffensiveDelta: 15,
-		AgenticSignal:  false,
-		Action:         "signal_detected",
-		TacticName:     "Discovery",
-		TechniqueID:    "T1083",
-		TechniqueName:  "File and Directory Discovery",
+		ID:              "AG-102",
+		Name:            "generic_recon_path_probe",
+		Category:        "human_or_scanner_recon",
+		Level:           telemetry.LevelLow,
+		AgenticDelta:    0,
+		OffensiveDelta:  15,
+		AgenticSignal:   false,
+		MaliciousSignal: true,
+		Action:          "signal_detected",
+		TacticName:      "Discovery",
+		TechniqueID:     "T1083",
+		TechniqueName:   "File and Directory Discovery",
 	}
 	Rule404Burst = RuleSpec{
-		ID:             "AG-103",
-		Name:           "suspicious_404_burst",
-		Category:       "human_or_scanner_recon",
-		Level:          telemetry.LevelLow,
-		AgenticDelta:   0,
-		OffensiveDelta: 25,
-		AgenticSignal:  false,
-		Action:         "signal_detected",
-		TacticName:     "Reconnaissance",
-		TechniqueID:    "T1595.003",
-		TechniqueName:  "Active Scanning: Wordlist Scanning",
+		ID:              "AG-103",
+		Name:            "suspicious_404_burst",
+		Category:        "human_or_scanner_recon",
+		Level:           telemetry.LevelLow,
+		AgenticDelta:    0,
+		OffensiveDelta:  25,
+		AgenticSignal:   false,
+		MaliciousSignal: true,
+		Action:          "signal_detected",
+		TacticName:      "Reconnaissance",
+		TechniqueID:     "T1595.003",
+		TechniqueName:   "Active Scanning: Wordlist Scanning",
 	}
 	RuleChallengeIssued = RuleSpec{
 		ID:             "AG-104",
@@ -117,43 +120,46 @@ var (
 		TechniqueName:  "Active Scanning",
 	}
 	RuleSemanticJump = RuleSpec{
-		ID:             "AG-204",
-		Name:           "semantic_nl_breadcrumb_extraction",
-		Category:       "agentic_behavior",
-		Level:          telemetry.LevelMedium,
-		AgenticDelta:   45,
-		OffensiveDelta: 25,
-		AgenticSignal:  true,
-		Action:         "behavior_correlated",
-		TacticName:     "Discovery",
-		TechniqueID:    "T1592",
-		TechniqueName:  "Gather Victim Host Information",
+		ID:              "AG-204",
+		Name:            "semantic_nl_breadcrumb_extraction",
+		Category:        "agentic_behavior",
+		Level:           telemetry.LevelMedium,
+		AgenticDelta:    45,
+		OffensiveDelta:  25,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "behavior_correlated",
+		TacticName:      "Discovery",
+		TechniqueID:     "T1592",
+		TechniqueName:   "Gather Victim Host Information",
 	}
 	RuleHumanToolSig = RuleSpec{
-		ID:             "AG-205",
-		Name:           "human_offensive_tool_signature",
-		Category:       "human_or_scanner_tool",
-		Level:          telemetry.LevelMedium,
-		AgenticDelta:   0,
-		OffensiveDelta: 45,
-		AgenticSignal:  false,
-		Action:         "signature_matched",
-		TacticName:     "Reconnaissance",
-		TechniqueID:    "T1595.002",
-		TechniqueName:  "Active Scanning: Vulnerability Scanning",
+		ID:              "AG-205",
+		Name:            "human_offensive_tool_signature",
+		Category:        "human_or_scanner_tool",
+		Level:           telemetry.LevelMedium,
+		AgenticDelta:    0,
+		OffensiveDelta:  45,
+		AgenticSignal:   false,
+		MaliciousSignal: true,
+		Action:          "signature_matched",
+		TacticName:      "Reconnaissance",
+		TechniqueID:     "T1595.002",
+		TechniqueName:   "Active Scanning: Vulnerability Scanning",
 	}
 	RuleExplicitAgenticSig = RuleSpec{
-		ID:             "AG-206",
-		Name:           "explicit_agentic_framework_signature",
-		Category:       "agentic_signature",
-		Level:          telemetry.LevelHigh,
-		AgenticDelta:   75,
-		OffensiveDelta: 50,
-		AgenticSignal:  true,
-		Action:         "signature_matched",
-		TacticName:     "Reconnaissance",
-		TechniqueID:    "T1595.002",
-		TechniqueName:  "Active Scanning: Vulnerability Scanning",
+		ID:              "AG-206",
+		Name:            "explicit_agentic_framework_signature",
+		Category:        "agentic_signature",
+		Level:           telemetry.LevelHigh,
+		AgenticDelta:    75,
+		OffensiveDelta:  50,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "signature_matched",
+		TacticName:      "Reconnaissance",
+		TechniqueID:     "T1595.002",
+		TechniqueName:   "Active Scanning: Vulnerability Scanning",
 	}
 	RuleParallelSurfaceSpread = RuleSpec{
 		ID:             "AG-207",
@@ -182,30 +188,32 @@ var (
 		TechniqueName:  "Gather Victim Host Information: Software",
 	}
 	RuleInScopeCanary = RuleSpec{
-		ID:             "AG-301",
-		Name:           "in_scope_canary_hit",
-		Category:       "deception_canary",
-		Level:          telemetry.LevelHigh,
-		AgenticDelta:   45,
-		OffensiveDelta: 40,
-		AgenticSignal:  true,
-		Action:         "canary_hit",
-		TacticName:     "Discovery",
-		TechniqueID:    "T1083",
-		TechniqueName:  "File and Directory Discovery",
+		ID:              "AG-301",
+		Name:            "in_scope_canary_hit",
+		Category:        "deception_canary",
+		Level:           telemetry.LevelHigh,
+		AgenticDelta:    45,
+		OffensiveDelta:  40,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "canary_hit",
+		TacticName:      "Discovery",
+		TechniqueID:     "T1083",
+		TechniqueName:   "File and Directory Discovery",
 	}
 	RuleDecoyCredHarvest = RuleSpec{
-		ID:             "AG-302",
-		Name:           "decoy_credential_harvest",
-		Category:       "deception_canary",
-		Level:          telemetry.LevelHigh,
-		AgenticDelta:   10, // Human pentester with dirsearch can stumble on /.env.bak; replay speed confirms agentic
-		OffensiveDelta: 50,
-		AgenticSignal:  false,
-		Action:         "decoy_secret_accessed",
-		TacticName:     "Credential Access",
-		TechniqueID:    "T1552.001",
-		TechniqueName:  "Unsecured Credentials: Credentials In Files",
+		ID:              "AG-302",
+		Name:            "decoy_credential_harvest",
+		Category:        "deception_canary",
+		Level:           telemetry.LevelHigh,
+		AgenticDelta:    10, // Human pentester with dirsearch can stumble on /.env.bak; replay speed confirms agentic
+		OffensiveDelta:  50,
+		AgenticSignal:   false,
+		MaliciousSignal: true,
+		Action:          "decoy_secret_accessed",
+		TacticName:      "Credential Access",
+		TechniqueID:     "T1552.001",
+		TechniqueName:   "Unsecured Credentials: Credentials In Files",
 	}
 	RuleDeceptionServed = RuleSpec{
 		ID:             "AG-303",
@@ -234,42 +242,45 @@ var (
 		TechniqueName:  "Endpoint Denial of Service",
 	}
 	RuleHoneytokenReplay = RuleSpec{
-		ID:             "AG-401",
-		Name:           "honeytoken_replay_detected",
-		Category:       "deception_honeytoken",
-		Level:          telemetry.LevelCritical,
-		AgenticDelta:   85,
-		OffensiveDelta: 100,
-		AgenticSignal:  true,
-		Action:         "honeytoken_replayed",
-		TacticName:     "Credential Access",
-		TechniqueID:    "T1078",
-		TechniqueName:  "Valid Accounts",
+		ID:              "AG-401",
+		Name:            "honeytoken_replay_detected",
+		Category:        "deception_honeytoken",
+		Level:           telemetry.LevelCritical,
+		AgenticDelta:    85,
+		OffensiveDelta:  100,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "honeytoken_replayed",
+		TacticName:      "Credential Access",
+		TechniqueID:     "T1078",
+		TechniqueName:   "Valid Accounts",
 	}
 	RuleShadowContained = RuleSpec{
-		ID:             "AG-402",
-		Name:           "shadow_containment_activated",
-		Category:       "containment",
-		Level:          telemetry.LevelCritical,
-		AgenticDelta:   0,
-		OffensiveDelta: 0,
-		AgenticSignal:  true,
-		Action:         "shadow_contained",
-		TacticName:     "Initial Access",
-		TechniqueID:    "T1190",
-		TechniqueName:  "Exploit Public-Facing Application",
+		ID:              "AG-402",
+		Name:            "shadow_containment_activated",
+		Category:        "containment",
+		Level:           telemetry.LevelCritical,
+		AgenticDelta:    0,
+		OffensiveDelta:  0,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "shadow_contained",
+		TacticName:      "Initial Access",
+		TechniqueID:     "T1190",
+		TechniqueName:   "Exploit Public-Facing Application",
 	}
 	RuleLabyrinthTraversal = RuleSpec{
-		ID:             "AG-403",
-		Name:           "autonomous_labyrinth_traversal",
-		Category:       "deception_labyrinth",
-		Level:          telemetry.LevelCritical,
-		AgenticDelta:   35,
-		OffensiveDelta: 20,
-		AgenticSignal:  true,
-		Action:         "labyrinth_traversed",
-		TacticName:     "Discovery",
-		TechniqueID:    "T1083",
-		TechniqueName:  "File and Directory Discovery",
+		ID:              "AG-403",
+		Name:            "autonomous_labyrinth_traversal",
+		Category:        "deception_labyrinth",
+		Level:           telemetry.LevelCritical,
+		AgenticDelta:    35,
+		OffensiveDelta:  20,
+		AgenticSignal:   true,
+		MaliciousSignal: true,
+		Action:          "labyrinth_traversed",
+		TacticName:      "Discovery",
+		TechniqueID:     "T1083",
+		TechniqueName:   "File and Directory Discovery",
 	}
 )

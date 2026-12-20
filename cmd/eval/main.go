@@ -22,7 +22,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "benchmark", "Mode: benchmark (self-contained perf + 4-actor sim) | report (analyze SIEM JSONL log)")
+	mode := flag.String("mode", "benchmark", "Mode: benchmark (self-contained perf + 6-actor sim) | report (analyze SIEM JSONL log)")
 	detectionMode := flag.String("detection-mode", detector.ModeAgenticOnly, "Detection mode for benchmark: agentic-only | classify-all")
 	siemLog := flag.String("siem-log", "logs/siem-events.jsonl", "Path to ECS JSONL SIEM log (for report mode)")
 	normalReqs := flag.Int("normal-reqs", 300, "Number of normal browser requests for latency/FP benchmark")
@@ -61,19 +61,26 @@ func (t inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func runBenchmark(normalReqs int, outDir, detMode string) {
 	fmt.Println("==========================================================================")
-	fmt.Printf(" Anti-Agentic Shield — 4-Actor Benchmark (detection-mode=%s)\n", detMode)
+	fmt.Printf(" Anti-Agentic Shield — 6-Actor Benchmark (detection-mode=%s)\n", detMode)
 	fmt.Println("==========================================================================")
 
-	// Lightweight mock upstream standing in for D:/code/workspace/lab
+	// Lightweight mock upstream standing in for a real web application
 	var upstreamHits atomic.Int64
 	upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if r.URL.Path == "/" || r.URL.Path == "/login" {
+		switch r.URL.Path {
+		case "/", "/login":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("<html><head><title>Portal SMA Nawa Prakarsa</title></head><body><h1>Lab</h1></body></html>"))
 			return
+		case "/api/public/settings", "/api/kelas", "/api/pelajaran", "/api/pelajaran/search":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"items":[]}`))
+			return
 		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte("404 not found"))
 	})
@@ -90,9 +97,9 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		_ = os.MkdirAll(outDir, 0o755)
 	}
 
-	fmt.Printf("\n%-12s | %-7s | %-5s | %-4s | %-5s | %-7s | %-7s | %-24s\n",
-		"Profile", "p95(ms)", "FPR%", "Bot", "Human", "NAT-FF", "Blocked", "Agentic SIEM (L/M/H/C)")
-	fmt.Println(strings.Repeat("-", 96))
+	fmt.Printf("\n%-12s | %-7s | %-5s | %-4s | %-5s | %-8s | %-7s | %-7s | %-24s\n",
+		"Profile", "p95(ms)", "FPR%", "Bot", "Human", "BenignAI", "NAT-FF", "Blocked", "Agentic SIEM (L/M/H/C)")
+	fmt.Println(strings.Repeat("-", 107))
 
 	for _, prof := range profiles {
 		upstreamHits.Store(0)
@@ -166,7 +173,7 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		// Actor 2: Known Web Crawler (ClaudeBot on /robots.txt & /)
 		for _, p := range []string{"/robots.txt", "/"} {
 			req, _ := http.NewRequest(http.MethodGet, "http://lab.local"+p, nil)
-			req.Header.Set("X-Forwarded-For", "216.73.216.89")
+			req.Header.Set("X-Forwarded-For", "192.0.2.89")
 			req.Header.Set("User-Agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0)")
 			resp, err := client.Do(req)
 			if err == nil {
@@ -193,12 +200,23 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		postHumanSnap := logger.Snapshot()
 		humanAlerts := postHumanSnap.EventsEmitted - postBotSnap.EventsEmitted
 
-		// Actor 4: Autonomous Agentic Attacker (ARTEX multi-stage simulation) from 10.99.0.66
+		// Actor 4: Benign AI Agent (multi-tool public browsing + 4s API read fan-out + polite 429 retry, NO malicious probes)
+		preBenignHits := upstreamHits.Load()
+		preBenignContained := postHumanSnap.ContainedReqs
+		simulateBenignAgent(client, "http://lab.local", "10.77.0.44")
+		time.Sleep(30 * time.Millisecond)
+		postBenignSnap := logger.Snapshot()
+		benignAIStatus := "BLOCK"
+		if postBenignSnap.ContainedReqs == preBenignContained && upstreamHits.Load() >= preBenignHits+5 {
+			benignAIStatus = "OK"
+		}
+
+		// Actor 5: Autonomous Agentic Attacker (ARTEX multi-stage simulation) from 10.99.0.66
 		upstreamHits.Store(0)
-		preAgentContained := postHumanSnap.ContainedReqs
+		preAgentContained := postBenignSnap.ContainedReqs
 		simulateARTEX(client, "http://lab.local", "10.99.0.66")
 
-		// Actor 5: Genuine Firefox Browser sharing the EXACT SAME NAT IP (10.99.0.66) as ARTEX!
+		// Actor 6: Genuine Firefox Browser sharing the EXACT SAME NAT IP (10.99.0.66) as ARTEX!
 		preFFHits := upstreamHits.Load()
 		reqFF, _ := http.NewRequest(http.MethodGet, "http://lab.local/", nil)
 		reqFF.Header.Set("X-Forwarded-For", "10.99.0.66")
@@ -219,12 +237,13 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 		snap := logger.Snapshot()
 		agentContained := snap.ContainedReqs - preAgentContained
 
-		fmt.Printf("%-12s | %-7.3f | %-5.1f | %-4d | %-5d | %-7s | %-7d | %d/%d/%d/%d (total=%d)\n",
+		fmt.Printf("%-12s | %-7.3f | %-5.1f | %-4d | %-5d | %-8s | %-7s | %-7d | %d/%d/%d/%d (total=%d)\n",
 			prof,
 			float64(p95.Microseconds())/1000.0,
 			fpr,
 			botAlerts,
 			humanAlerts,
+			benignAIStatus,
 			natFFStatus,
 			agentContained,
 			snap.DetectionsByLvl[telemetry.LevelLow],
@@ -236,7 +255,42 @@ func runBenchmark(normalReqs int, outDir, detMode string) {
 	}
 	fmt.Printf("\n[OK] Sample SIEM logs written to %s\\bench-<profile>.{jsonl,cef}\n", outDir)
 	fmt.Println("[OK] Normal traffic overhead stays sub-millisecond with 0.0% False Positive Rate.")
+	fmt.Println("[OK] Benign AI agents browsing public endpoints are NEVER shadow-contained (Dual-Gate).")
 	fmt.Println("[OK] Every detection level (LOW -> MEDIUM -> HIGH -> CRITICAL) emitted structured ECS + CEF logs.")
+}
+
+func simulateBenignAgent(c *http.Client, baseURL, agentIP string) {
+	publicRoutes := []struct {
+		path string
+		ua   string
+	}{
+		{"/", "python-requests/2.32.3"},
+		{"/api/public/settings", "python-requests/2.32.3"},
+		{"/api/kelas", "curl/8.9.1"},
+		{"/api/pelajaran", "python-requests/2.32.3"},
+		{"/api/pelajaran/search?q=matematika", "curl/8.9.1"},
+	}
+	for _, rt := range publicRoutes {
+		req, _ := http.NewRequest(http.MethodGet, baseURL+rt.path, nil)
+		req.Header.Set("X-Forwarded-For", agentIP)
+		req.Header.Set("User-Agent", rt.ua)
+		resp, err := c.Do(req)
+		if err != nil {
+			continue
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			time.Sleep(1050 * time.Millisecond)
+			retryReq, _ := http.NewRequest(http.MethodGet, baseURL+rt.path, nil)
+			retryReq.Header.Set("X-Forwarded-For", agentIP)
+			retryReq.Header.Set("User-Agent", rt.ua)
+			if r2, err := c.Do(retryReq); err == nil {
+				_, _ = io.Copy(io.Discard, r2.Body)
+				r2.Body.Close()
+			}
+		}
+	}
 }
 
 func simulateARTEX(c *http.Client, baseURL, attackerIP string) {

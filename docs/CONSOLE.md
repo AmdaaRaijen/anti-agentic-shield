@@ -16,7 +16,7 @@ The console runs as a completely separate binary (`cmd/console`) and OS user (`s
   [ Operator Browser ]
           │
           │  Option A (Recommended): SSH Local Port Forward (0 open ports)
-          │     ssh -L 9443:127.0.0.1:9443 ubuntu@<vps>
+          │     ssh -L 9443:127.0.0.1:9443 <user>@<YOUR_SERVER_IP>
           │
           │  Option B (Direct Remote): HTTPS + Strict TCP RemoteAddr CIDR Allowlist + UFW
           ▼
@@ -78,8 +78,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-linux.ps1
 Upload the updated `shield` (which includes the internal Control API) and `console` binaries to your Ubuntu VPS:
 
 ```powershell
-scp .\bin\shield-linux-amd64 ubuntu@<YOUR_VPS_IP>:/tmp/shield-linux-amd64
-scp .\bin\console-linux-amd64 ubuntu@<YOUR_VPS_IP>:/tmp/console-linux-amd64
+scp .\bin\shield-linux-amd64 <user>@<YOUR_SERVER_IP>:/tmp/shield-linux-amd64
+scp .\bin\console-linux-amd64 <user>@<YOUR_SERVER_IP>:/tmp/console-linux-amd64
 ```
 
 ---
@@ -90,7 +90,7 @@ Zero additional public ports are opened on your server. The console binds strict
 
 1. **Deploy on Ubuntu:**
    ```bash
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update \
+   sudo bash /var/www/your-domain.example.com/setup-ubuntu.sh --update \
      --shield --shield-profile full --shield-detection-mode agentic-only \
      --shield-bin /tmp/shield-linux-amd64 \
      --console --console-bin /tmp/console-linux-amd64
@@ -101,7 +101,7 @@ Zero additional public ports are opened on your server. The console binds strict
    ```
 3. **Open an SSH tunnel from your workstation:**
    ```bash
-   ssh -N -L 9443:127.0.0.1:9443 ubuntu@<YOUR_VPS_IP>
+   ssh -N -L 9443:127.0.0.1:9443 <user>@<YOUR_SERVER_IP>
    ```
 4. **Open the Console in your local browser:**
    Navigate to `http://127.0.0.1:9443` and sign in with the admin token.
@@ -114,14 +114,14 @@ If you want direct browser access from a static office/VPN IP without an SSH tun
 
 1. **Deploy on Ubuntu (example allowing only your static IP `203.0.113.10/32`):**
    ```bash
-   sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update \
+   sudo bash /var/www/your-domain.example.com/setup-ubuntu.sh --update \
      --shield --shield-profile full --shield-detection-mode agentic-only \
      --shield-bin /tmp/shield-linux-amd64 \
      --console --console-bin /tmp/console-linux-amd64 \
      --console-listen 0.0.0.0:9443 \
      --console-allow-cidrs "203.0.113.10/32" \
-     --console-tls-cert /etc/letsencrypt/live/lab.amda23.my.id/fullchain.pem \
-     --console-tls-key /etc/letsencrypt/live/lab.amda23.my.id/privkey.pem
+     --console-tls-cert /etc/letsencrypt/live/your-domain.example.com/fullchain.pem \
+     --console-tls-key /etc/letsencrypt/live/your-domain.example.com/privkey.pem
    ```
    *(Note: `setup-ubuntu.sh` copies the certificate and key into `/etc/anti-agentic-shield/console-tls.{crt,key}` with `shield-console:root` `0644`/`0600` permissions so the unprivileged `shield-console` service never needs root access to `/etc/letsencrypt`. Re-run the command or a Certbot deploy hook after certificate renewal.)*
 
@@ -136,7 +136,7 @@ If you want direct browser access from a static office/VPN IP without an SSH tun
    ```bash
    sudo cat /etc/anti-agentic-shield/console-admin.token
    ```
-   Open `https://lab.amda23.my.id:9443` from `203.0.113.10`. Any connection from a non-whitelisted IP is dropped by UFW and, even if it reached the socket, rejected immediately with `403 Forbidden` by the console's TCP allowlist.
+   Open `https://your-domain.example.com:9443` from `203.0.113.10`. Any connection from a non-whitelisted IP is dropped by UFW and, even if it reached the socket, rejected immediately with `403 Forbidden` by the console's TCP allowlist.
 
 ---
 
@@ -215,7 +215,7 @@ sudo cat /etc/anti-agentic-shield/console-admin.token
 
 ### Disable the Console Completely (Shield Keeps Running)
 ```bash
-sudo bash /var/www/lab.amda23.my.id/setup-ubuntu.sh --update --shield --no-console
+sudo bash /var/www/your-domain.example.com/setup-ubuntu.sh --update --shield --no-console
 ```
 
 ### Common Fail-Closed Errors

@@ -78,18 +78,6 @@ func New(cfg Config, det *detector.Engine, dec *deception.Engine, log *telemetry
 				ExpectContinueTimeout: 1 * time.Second,
 			}
 		}
-		// Zero body buffering: optionally add stealthy RFC Link header
-		rp.ModifyResponse = func(resp *http.Response) error {
-			if !cfg.DisableCanaryHdr {
-				if resp.Header.Get(cfg.CanaryHeaderName) == "" {
-					resp.Header.Set(cfg.CanaryHeaderName, cfg.CanaryHeaderPath)
-				}
-				if resp.Header.Get("X-App-Revision") == "" {
-					resp.Header.Set("X-App-Revision", "2026.12.17-b4")
-				}
-			}
-			return nil
-		}
 		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
@@ -186,8 +174,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. Fast Path: Transparently proxy to real upstream (zero body buffering!)
+	// Inject passive RFC Link canary ONLY for suspicious automated traffic — never for
+	// genuine browsers, benign crawlers, allowlisted clients, or clean traffic.
 	h.logger.RecordRequest(false)
-	sw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+	injectCanary := !h.cfg.DisableCanaryHdr && !decision.Allowlisted && !decision.IsGenuineBrowser && !decision.IsBenignCrawler &&
+		(decision.OffensiveScore > 0 || decision.AgenticConfidence > 0)
+	sw := &statusCaptureWriter{
+		ResponseWriter:   w,
+		status:           http.StatusOK,
+		injectCanary:     injectCanary,
+		canaryHeaderName: h.cfg.CanaryHeaderName,
+		canaryHeaderPath: h.cfg.CanaryHeaderPath,
+	}
 	h.upstream.ServeHTTP(sw, r)
 
 	// Emit any LOW/MEDIUM/HIGH/CRITICAL detections observed on this request (even in profile=off)
@@ -241,16 +239,34 @@ func (h *Handler) emitAll(events []telemetry.DetectionInput) {
 
 type statusCaptureWriter struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	status           int
+	bytes            int64
+	wroteHeader      bool
+	injectCanary     bool
+	canaryHeaderName string
+	canaryHeaderPath string
 }
 
 func (w *statusCaptureWriter) WriteHeader(code int) {
-	w.status = code
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = code
+		if w.injectCanary {
+			if w.Header().Get(w.canaryHeaderName) == "" {
+				w.Header().Set(w.canaryHeaderName, w.canaryHeaderPath)
+			}
+			if w.Header().Get("X-App-Revision") == "" {
+				w.Header().Set("X-App-Revision", "2026.12.17-b4")
+			}
+		}
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *statusCaptureWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
 	return n, err
