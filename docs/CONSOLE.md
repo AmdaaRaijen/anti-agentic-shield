@@ -63,6 +63,7 @@ The console runs as a completely separate binary (`cmd/console`) and OS user (`s
 2. **Real-Time SIEM Event Stream (SSE):** Streams new ECS 8.11 events directly from `siem-events.jsonl` via Server-Sent Events (with automatic logrotate/truncation recovery) plus client-side filtering by severity level, actor class, rule ID, or IP/path.
 3. **Active & Contained Sessions Inspector:** View tracked session buckets (`<IP>|auto` and `<IP>|browser:<ua-hash>`), actor class (`BENIGN`, `HUMAN_TOOL_OR_SCANNER`, `SUSPECTED_AGENTIC`, `CONFIRMED_AGENTIC`), `agentic_confidence`, `offensive_score`, request counts, triggers, and **one-click Release** to uncontain a session immediately without restarting Shield.
 4. **Live Runtime Controls (Zero Downtime):** Switch `detection_mode` (`agentic-only` / `classify-all`), `deception_profile` (`off` / `l1-explicit` / `l2-framing` / `l3-semantic` / `full`), and `contain_threshold` (`20`–`100`) live in memory without restarting Nginx or Shield.
+5. **Auto-Alert Notifications (Telegram, Discord, Slack, Generic Webhook):** Tail `siem-events.jsonl` in the background and push deduplicated alerts directly from the Console UI (with severity filter, per-`(IP, rule)` anti-spam cooldown, default suppression of high-volume `AG-303`/`AG-304` events, one-click **Test** buttons, `0600` secret persistence, masked token previews, and strict HTTPS + public-IP anti-SSRF validation).
 
 ---
 
@@ -185,6 +186,7 @@ console [flags]
   -shield-url string          Localhost Shield metrics/control base URL (default "http://127.0.0.1:9090")
   -siem-log string            Read-only path to Shield ECS JSONL SIEM log (default "logs/siem-events.jsonl")
   -audit-log string           Path to Console JSONL security audit log (default "logs/console-audit.jsonl")
+  -notify-config string       Path to alert notification config JSON (mode 0600; defaults to notify.json beside -audit-log)
   -generate-token string      Generate a random 256-bit hex token into the target path (mode 0600) and exit
 ```
 

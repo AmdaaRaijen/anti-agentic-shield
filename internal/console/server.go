@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -26,8 +27,9 @@ type Config struct {
 	AdminToken   string
 	ShieldURL    string // e.g., http://127.0.0.1:9090
 	ControlToken string // X-Control-Token matching shield's -control-token-file
-	SIEMLogPath  string // Read-only path to siem-events.jsonl
-	AuditLogPath string // Audit trail for console actions
+	SIEMLogPath      string // Read-only path to siem-events.jsonl
+	AuditLogPath     string // Audit trail for console actions
+	NotifyConfigPath string // Optional path (mode 0600) for alert channel config; defaults next to AuditLogPath
 }
 
 // Server is the hardened, default-deny web management server.
@@ -37,6 +39,7 @@ type Server struct {
 	useTLS     bool
 	auth       *authManager
 	audit      *auditLogger
+	notifier   *Notifier
 	httpClient *http.Client
 	handler    http.Handler
 }
@@ -57,12 +60,18 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("open audit log: %w", err)
 	}
 
+	notifyCfgPath := strings.TrimSpace(cfg.NotifyConfigPath)
+	if notifyCfgPath == "" && strings.TrimSpace(cfg.AuditLogPath) != "" {
+		notifyCfgPath = filepath.Join(filepath.Dir(cfg.AuditLogPath), "notify.json")
+	}
+
 	s := &Server{
 		cfg:       cfg,
 		allowlist: al,
 		useTLS:    useTLS,
 		auth:      newAuthManager(cfg.AdminToken, useTLS),
 		audit:     audit,
+		notifier:  newNotifier(notifyCfgPath, cfg.SIEMLogPath),
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
@@ -90,6 +99,8 @@ func New(cfg Config) (*Server, error) {
 	mux.Handle("/api/sessions", s.requireSession(false, s.handleSessions))
 	mux.Handle("/api/sessions/release", s.requireSession(true, s.handleRelease))
 	mux.Handle("/api/config", s.requireSession(true, s.handleConfig))
+	mux.Handle("/api/notifications", s.handleNotificationsRoute())
+	mux.Handle("/api/notifications/test", s.requireSession(true, s.handleNotificationsTest))
 	mux.Handle("/api/events/recent", s.requireSession(false, s.handleRecentEvents))
 	mux.Handle("/api/events/stream", s.requireSession(false, s.handleEventStream))
 
@@ -100,7 +111,12 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) Handler() http.Handler { return s.handler }
 func (s *Server) UseTLS() bool          { return s.useTLS }
-func (s *Server) Close() error          { return s.audit.Close() }
+func (s *Server) Close() error {
+	if s.notifier != nil {
+		s.notifier.Close()
+	}
+	return s.audit.Close()
+}
 
 func (s *Server) allowlistMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +331,79 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request, sess *admi
 	}
 	w.WriteHeader(code)
 	_, _ = w.Write(out)
+}
+
+func (s *Server) handleNotificationsRoute() http.Handler {
+	getH := s.requireSession(false, s.handleNotificationsGet)
+	postH := s.requireSession(true, s.handleNotificationsPost)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			getH.ServeHTTP(w, r)
+		case http.MethodPost:
+			postH.ServeHTTP(w, r)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+}
+
+func (s *Server) handleNotificationsGet(w http.ResponseWriter, _ *http.Request, _ *adminSession) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":            true,
+		"notifications": s.notifier.PublicView(),
+	})
+}
+
+func (s *Server) handleNotificationsPost(w http.ResponseWriter, r *http.Request, sess *adminSession) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	var req NotifyUpdateRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_json"}`))
+		return
+	}
+	view, err := s.notifier.Update(req)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	// Audit only non-secret channel flags and filter policy
+	s.audit.Log("notifications_updated", sess.clientIP, fmt.Sprintf(
+		"min=%s cooldown=%ds tg=%v discord=%v slack=%v webhook=%v",
+		view.MinLevel, view.CooldownSec, view.Telegram.Enabled, view.Discord.Enabled, view.Slack.Enabled, view.Webhook.Enabled,
+	))
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":            true,
+		"notifications": view,
+	})
+}
+
+func (s *Server) handleNotificationsTest(w http.ResponseWriter, r *http.Request, sess *adminSession) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Channel string `json:"channel"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req)
+	results := s.notifier.SendTest(r.Context(), req.Channel)
+	s.audit.Log("notifications_tested", sess.clientIP, "channel="+req.Channel)
+	allOK := len(results) > 0
+	for _, res := range results {
+		if !res.OK {
+			allOK = false
+			break
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":      allOK,
+		"results": results,
+	})
 }
 
 func (s *Server) handleRecentEvents(w http.ResponseWriter, r *http.Request, _ *adminSession) {

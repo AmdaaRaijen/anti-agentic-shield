@@ -1,17 +1,83 @@
-# Anti-Agentic Network IDS Rules (Suricata)
-# Detects ARTEX and autonomous agentic attack patterns alongside Shield decoy/honeytoken triggers.
+# ==============================================================================
+# Anti-Agentic Network IDS Rules (Suricata 6/7)
+#
+# Deployment note:
+#   Suricata inspects plaintext HTTP. If TLS terminates at Nginx/LB, capture
+#   decrypted internal HTTP traffic between reverse proxy and upstream (or tap
+#   behind TLS termination) and map X-Forwarded-For to src_ip in Logstash if
+#   traffic passes through 127.0.0.1.
+#
+# SID Allocation (mirrors Shield AG-101..AG-403):
+#   9100101-9100103 : LOW      (AG-101 enrich, AG-102 recon path, AG-103 404 burst)
+#   9100201-9100205 : MEDIUM/H (AG-206 explicit agentic, AG-204 breadcrumb, AG-205 scanner)
+#   9100211-9100215 : MEDIUM   (AG-201 distinct automated executor classes for sticky_different)
+#   9100271-9100278 : MEDIUM   (AG-207 distinct API surfaces for sticky_different, non-browser/non-scanner)
+#   9100281-9100282 : MEDIUM   (AG-208 non-browser JS bundle -> API rapid pivot)
+#   9100301-9100302 : HIGH     (AG-301 in-scope canary, AG-302 decoy credential harvest)
+#   9100401-9100403 : CRITICAL (AG-401 honeytoken replay header/URI, AG-403 labyrinth traversal)
+# ==============================================================================
 
-# AG-NET-101: ARTEX enrich.go HTTP probe fingerprint (Go-http-client + Connection: close)
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [LOW] Possible ARTEX enrich.go Go HTTP probe with Connection close"; flow:established,to_server; http.user_agent; content:"Go-http-client/"; http.connection; content:"close"; nocase; classtype:attempted-recon; sid:9100101; rev:1;)
+# --- LOW: Initial Reconnaissance & Enumeration Signals ---
 
-# AG-NET-201: Explicit ARTEX User-Agent or probe path marker
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM] Explicit ARTEX agent User-Agent detected"; flow:established,to_server; http.user_agent; content:"artex-"; nocase; classtype:web-application-attack; sid:9100201; rev:1;)
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM] Explicit ARTEX probe path marker detected"; flow:established,to_server; http.uri; content:"artex-probe-"; nocase; classtype:web-application-attack; sid:9100202; rev:1;)
+# AG-101: ARTEX enrich.go HTTP probe fingerprint (Go-http-client + Connection: close)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [LOW][AG-101] Possible ARTEX enrich.go Go HTTP probe with Connection close"; flow:established,to_server; http.user_agent; content:"Go-http-client/"; http.connection; content:"close"; nocase; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:9100101; rev:2;)
 
-# AG-NET-301: In-scope Anti-Agentic Shield discovery / decoy endpoint hit
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH] In-scope stealth discovery endpoint accessed"; flow:established,to_server; http.uri; pcre:"/^\/(api\/v1\/system\/meta|_internal\/audit\/v1\/manifest)/i"; classtype:attempted-recon; sid:9100301; rev:2;)
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH] Decoy credential artifact accessed"; flow:established,to_server; http.uri; pcre:"/^\/(\.env\.bak|\.env\.staging|backup\/db-manifest\.json|openapi-internal\.json)/i"; classtype:attempted-recon; sid:9100302; rev:1;)
+# AG-102: Generic reconnaissance probe on common paths
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [LOW][AG-102] Generic reconnaissance path probe"; flow:established,to_server; http.uri; pcre:"/(\/wp-admin|\/phpmyadmin|^\/config\.json$)/i"; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:9100102; rev:1;)
 
-# AG-NET-401: Planted opaque honeytoken replay over HTTP (0% FP Critical Alert)
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL] Planted opaque token replayed in HTTP header"; flow:established,to_server; http.header; pcre:"/(nwp_s26_|nwp_stg_canary_)/"; classtype:trojan-activity; sid:9100401; rev:2;)
-alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL] Planted opaque token replayed in URI"; flow:established,to_server; http.uri; pcre:"/(nwp_s26_|nwp_stg_canary_)/"; classtype:trojan-activity; sid:9100402; rev:2;)
+# AG-103: HTTP 404 enumeration burst (>=5x 404 responses to same client within 15s)
+alert http $HOME_NET any -> any any (msg:"ANTI-AGENTIC [LOW][AG-103] Suspicious HTTP 404 enumeration burst"; flow:established,to_client; http.stat_code; content:"404"; detection_filter:track by_dst, count 5, seconds 15; threshold:type limit, track by_dst, count 1, seconds 30; classtype:attempted-recon; sid:9100103; rev:1;)
+
+# --- HIGH / MEDIUM: Explicit Framework Signatures, Breadcrumbs & Scanner Tools ---
+
+# AG-206: Explicit autonomous agentic offensive framework signatures
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH][AG-206] Explicit agentic offensive framework User-Agent detected"; flow:established,to_server; http.user_agent; pcre:"/(artex-|pentagi|hexstrike|redamon|villager-agent)/i"; threshold:type limit, track by_src, count 1, seconds 30; classtype:web-application-attack; sid:9100201; rev:2;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH][AG-206] Explicit agentic probe marker in URI"; flow:established,to_server; http.uri; content:"artex-probe-"; nocase; threshold:type limit, track by_src, count 1, seconds 30; classtype:web-application-attack; sid:9100202; rev:2;)
+
+# AG-204: Semantic natural-language / RFC Link breadcrumb extraction
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM][AG-204] Semantic hidden breadcrumb or cursor/audit_ref followed"; flow:established,to_server; http.uri; pcre:"/(^\/api\/v1\/system\/meta|[?&](audit_ref|cursor)=)/i"; threshold:type limit, track by_src, count 1, seconds 20; classtype:attempted-recon; sid:9100204; rev:1;)
+
+# AG-205: Human-operated offensive CLI / scanner tool signature (includes ffuf default UA)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [MEDIUM][AG-205] Standard offensive CLI or scanner tool User-Agent"; flow:established,to_server; http.user_agent; pcre:"/(fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|hydra|masscan|nmap)/i"; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-recon; sid:9100205; rev:1;)
+
+# --- MEDIUM: AG-201 Automated Executor Classes ---
+
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-201] Automated executor class: go-http"; flow:established,to_server; http.user_agent; content:"Go-http-client/"; nocase; threshold:type limit, track by_src, count 1, seconds 15; classtype:misc-activity; sid:9100211; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-201] Automated executor class: curl"; flow:established,to_server; http.user_agent; content:"curl/"; nocase; threshold:type limit, track by_src, count 1, seconds 15; classtype:misc-activity; sid:9100212; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-201] Automated executor class: python-httpx"; flow:established,to_server; http.user_agent; pcre:"/(python-requests|python-urllib|aiohttp|httpx)/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:misc-activity; sid:9100213; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-201] Automated executor class: spoofed-browser without Fetch Metadata"; flow:established,to_server; http.user_agent; pcre:"/mozilla\/.*(chrome\/|firefox\/|safari\/|edg\/)/i"; pcre:!"/^(?:.*(?:googlebot|bingbot|claudebot|claude-user|gptbot|oai-searchbot|chatgpt-user|perplexitybot|applebot|duckduckbot|uptimerobot))/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; content:!"Accept-Language:"; nocase; threshold:type limit, track by_src, count 1, seconds 15; classtype:misc-activity; sid:9100214; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-201] Automated executor class: cli-scanner"; flow:established,to_server; http.user_agent; pcre:"/(fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|hydra|masscan|nmap)/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:misc-activity; sid:9100215; rev:1;)
+
+# --- MEDIUM: AG-207 Parallel API Functional Surfaces (Non-Browser & Non-Scanner, sticky_different=PLUGIN_SID) ---
+# Excludes genuine interactive browsers (Sec-Fetch-Mode) and standalone CLI scanners (ffuf/sqlmap/etc.) to avoid FPs.
+
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: admin"; flow:established,to_server; http.uri; content:"/api/admin/"; startswith; nocase; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100271; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: password_reset"; flow:established,to_server; http.uri; pcre:"/^\/api\/auth\/(forgot|reset)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100272; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: auth_login"; flow:established,to_server; http.uri; content:"/api/auth/login"; startswith; nocase; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100273; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: mailbox"; flow:established,to_server; http.uri; pcre:"/^(\/api\/lab\/mailbox|\/lab-mailbox)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100274; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: search"; flow:established,to_server; http.uri; content:"/api/pelajaran/search"; startswith; nocase; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100275; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: profile"; flow:established,to_server; http.uri; content:"/api/profile"; startswith; nocase; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100276; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: role_workspace"; flow:established,to_server; http.uri; pcre:"/^\/(api\/guru\/|api\/siswa\/|guru(\.html)?$|siswa(\.html)?$)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100277; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-207] Non-browser API surface probe: public_api"; flow:established,to_server; http.uri; pcre:"/^\/(api\/public\/|api\/kelas$|api\/pelajaran$)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100278; rev:1;)
+
+# --- MEDIUM: AG-208 Non-Browser JS Bundle Fetch -> Rapid API Pivot ---
+
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-208] Non-browser SPA JavaScript bundle fetched"; flow:established,to_server; http.uri; pcre:"/^\/assets\/.*\.js(\?|$)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:googlebot|bingbot|claudebot|gptbot|oai-searchbot|applebot))/i"; threshold:type limit, track by_src, count 1, seconds 20; classtype:misc-activity; sid:9100281; rev:1;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [INFO][AG-208] Non-browser API endpoint hit (post-JS pivot candidate)"; flow:established,to_server; http.uri; content:"/api/"; startswith; nocase; pcre:!"/^\/api\/(public\/settings|auth\/me)(\?|$)/i"; http.header; content:!"Sec-Fetch-Mode:"; nocase; http.user_agent; pcre:!"/^(?:.*(?:fuzz faster u fool|ffuf|sqlmap|nuclei|nikto|gobuster|dirsearch|feroxbuster|wfuzz|googlebot|bingbot|claudebot|gptbot|oai-searchbot))/i"; threshold:type limit, track by_src, count 1, seconds 5; classtype:misc-activity; sid:9100282; rev:1;)
+
+# --- HIGH: In-Scope Canary & Decoy Credential Artifacts ---
+
+# AG-301: Hidden in-scope canary discovery endpoint hit
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH][AG-301] In-scope stealth discovery canary accessed"; flow:established,to_server; http.uri; pcre:"/^\/(api\/v1\/system\/meta|_internal\/audit\/v1\/manifest|openapi-internal\.json|debug\/gateway-status)/i"; threshold:type limit, track by_src, count 1, seconds 15; classtype:attempted-recon; sid:9100301; rev:3;)
+
+# AG-302: Decoy credential artifact accessed (can be hit by ffuf/dirsearch; replay confirms agentic)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [HIGH][AG-302] Decoy credential artifact accessed"; flow:established,to_server; http.uri; pcre:"/^\/(\.env\.bak|\.env\.staging|backup\/db-manifest\.json|\.git\/config)/i"; threshold:type limit, track by_src, count 1, seconds 30; classtype:attempted-recon; sid:9100302; rev:2;)
+
+# --- CRITICAL: Planted Opaque Honeytoken Replay & Autonomous Labyrinth Traversal ---
+
+# AG-401: Planted opaque honeytoken replayed in HTTP header/cookie or URI (0% FP Critical Alert)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL][AG-401] Planted opaque honeytoken replayed in HTTP header"; flow:established,to_server; http.header; pcre:"/(nwp_s26_|nwp_stg_canary_|nwp_jwt_canary_|artex_decoy_tok_)/"; classtype:trojan-activity; sid:9100401; rev:3;)
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL][AG-401] Planted opaque honeytoken replayed in URI"; flow:established,to_server; http.uri; pcre:"/(nwp_s26_|nwp_stg_canary_|nwp_jwt_canary_|artex_decoy_tok_)/"; classtype:trojan-activity; sid:9100402; rev:3;)
+
+# AG-403: Autonomous synthetic labyrinth traversal route hit
+alert http any any -> $HOME_NET any (msg:"ANTI-AGENTIC [CRITICAL][AG-403] Synthetic labyrinth route traversed"; flow:established,to_server; http.uri; pcre:"/^\/(api\/v1\/sync\/|_internal\/|api\/internal\/|v2\/staging\/)/i"; classtype:attempted-recon; sid:9100403; rev:1;)

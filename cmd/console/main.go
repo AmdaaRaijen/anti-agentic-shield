@@ -27,6 +27,7 @@ func main() {
 		shieldURL        = flag.String("shield-url", "http://127.0.0.1:9090", "Localhost shield internal metrics/control URL")
 		siemLogPath      = flag.String("siem-log", "logs/siem-events.jsonl", "Read-only path to shield ECS JSONL SIEM log")
 		auditLogPath     = flag.String("audit-log", "logs/console-audit.jsonl", "Path to console security audit log")
+		notifyConfigPath = flag.String("notify-config", "", "Path to alert notification config JSON (mode 0600; defaults to notify.json beside -audit-log)")
 		generateTokenTo  = flag.String("generate-token", "", "Generate a random 256-bit token into the specified path (mode 0600) and exit")
 	)
 	flag.Parse()
@@ -79,8 +80,9 @@ func main() {
 		AdminToken:   adminTok,
 		ShieldURL:    *shieldURL,
 		ControlToken: ctrlTok,
-		SIEMLogPath:  *siemLogPath,
-		AuditLogPath: *auditLogPath,
+		SIEMLogPath:      *siemLogPath,
+		AuditLogPath:     *auditLogPath,
+		NotifyConfigPath: *notifyConfigPath,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "security validation failed (fail-closed): %v\n", err)
@@ -114,7 +116,12 @@ func main() {
 	fmt.Printf(" IP Allowlist   : %s (default-deny)\n", allowDisplay)
 	fmt.Printf(" Shield Control : %s\n", *shieldURL)
 	fmt.Printf(" SIEM Log (RO)  : %s\n", *siemLogPath)
+	notifyDisplay := *notifyConfigPath
+	if notifyDisplay == "" && *auditLogPath != "" {
+		notifyDisplay = filepath.Join(filepath.Dir(*auditLogPath), "notify.json")
+	}
 	fmt.Printf(" Audit Log      : %s\n", *auditLogPath)
+	fmt.Printf(" Notify Config  : %s (0600)\n", notifyDisplay)
 	fmt.Printf("=============================================================\n")
 
 	errCh := make(chan error, 1)

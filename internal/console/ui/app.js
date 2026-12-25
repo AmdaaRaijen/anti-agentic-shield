@@ -38,6 +38,7 @@
     $('login-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
     refreshAll();
+    loadNotifications();
     loadRecentEvents();
     startSSE();
     pollTimer = setInterval(refreshAll, 5000);
@@ -155,6 +156,62 @@
     if (ac === 'SUSPECTED_AGENTIC') return 'pill-warn';
     if (ac === 'HUMAN_TOOL_OR_SCANNER') return 'pill-info';
     return 'pill-muted';
+  }
+
+  async function loadNotifications() {
+    const res = await api('/api/notifications');
+    if (!res.ok || !res.data.notifications) return;
+    renderNotifications(res.data.notifications);
+  }
+
+  function renderNotifications(n) {
+    $('notif-min-level').value = n.min_level || 'CRITICAL';
+    $('notif-cooldown').value = String(n.cooldown_sec || 300);
+    $('notif-noisy').checked = Boolean(n.include_noisy_deception);
+
+    const tg = n.telegram || {};
+    $('notif-tg-en').checked = Boolean(tg.enabled);
+    $('notif-tg-chat').value = tg.chat_id || '';
+    $('notif-tg-token').value = '';
+    $('notif-tg-badge').textContent = tg.token_configured ? '(saved: ' + (tg.token_preview || '****') + ')' : '(not set)';
+
+    const dc = n.discord || {};
+    $('notif-dc-en').checked = Boolean(dc.enabled);
+    $('notif-dc-url').value = '';
+    $('notif-dc-badge').textContent = dc.url_configured ? '(saved: ' + (dc.url_preview || '****') + ')' : '(not set)';
+
+    const sl = n.slack || {};
+    $('notif-sl-en').checked = Boolean(sl.enabled);
+    $('notif-sl-url').value = '';
+    $('notif-sl-badge').textContent = sl.url_configured ? '(saved: ' + (sl.url_preview || '****') + ')' : '(not set)';
+
+    const wh = n.webhook || {};
+    $('notif-wh-en').checked = Boolean(wh.enabled);
+    $('notif-wh-url').value = '';
+    $('notif-wh-token').value = '';
+    $('notif-wh-badge').textContent = wh.url_configured ? '(saved: ' + (wh.url_preview || '****') + ')' : '(not set)';
+    $('notif-wh-tok-badge').textContent = wh.token_configured ? '(saved: ' + (wh.token_preview || '****') + ')' : '(none)';
+
+    const st = n.stats || {};
+    let statText = 'Sent: ' + (st.sent || 0) + ' · Suppressed: ' + (st.suppressed || 0) + ' · Failed: ' + (st.failed || 0);
+    if (st.last_error) statText += ' · Last err: ' + st.last_error;
+    $('notify-stats').textContent = statText;
+  }
+
+  async function testNotificationChannel(channel) {
+    $('notif-status').textContent = 'Sending test (' + (channel || 'enabled') + ')...';
+    const res = await api('/api/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({ channel: channel || 'all' }),
+    });
+    const list = (res.data && res.data.results) || [];
+    if (!list.length) {
+      $('notif-status').textContent = 'No enabled channels to test. Save settings first.';
+      return;
+    }
+    const summary = list.map((r) => r.channel + ': ' + (r.ok ? 'OK' : 'ERR (' + (r.error || 'failed') + ')')).join(' · ');
+    $('notif-status').textContent = summary;
+    loadNotifications();
   }
 
   async function releaseBucket(target) {
@@ -288,6 +345,48 @@
     } else {
       $('ctrl-status').textContent = 'Failed: ' + (res.data.error || res.status);
     }
+  });
+
+  $('notify-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const payload = {
+      min_level: $('notif-min-level').value,
+      cooldown_sec: parseInt($('notif-cooldown').value, 10) || 300,
+      include_noisy_deception: $('notif-noisy').checked,
+      telegram: {
+        enabled: $('notif-tg-en').checked,
+        bot_token: $('notif-tg-token').value.trim(),
+        chat_id: $('notif-tg-chat').value.trim(),
+      },
+      discord: {
+        enabled: $('notif-dc-en').checked,
+        webhook_url: $('notif-dc-url').value.trim(),
+      },
+      slack: {
+        enabled: $('notif-sl-en').checked,
+        webhook_url: $('notif-sl-url').value.trim(),
+      },
+      webhook: {
+        enabled: $('notif-wh-en').checked,
+        webhook_url: $('notif-wh-url').value.trim(),
+        bearer_token: $('notif-wh-token').value.trim(),
+      },
+    };
+    const res = await api('/api/notifications', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.ok && res.data.notifications) {
+      renderNotifications(res.data.notifications);
+      $('notif-status').textContent = 'Saved notification settings at ' + new Date().toLocaleTimeString();
+    } else {
+      $('notif-status').textContent = 'Save failed: ' + (res.data.error || res.status);
+    }
+  });
+
+  $('notif-test-all').addEventListener('click', () => testNotificationChannel('all'));
+  document.querySelectorAll('.notify-test-btn').forEach((btn) => {
+    btn.addEventListener('click', () => testNotificationChannel(btn.dataset.channel));
   });
 
   $('pause-btn').addEventListener('click', () => {

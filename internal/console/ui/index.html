@@ -112,6 +112,106 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Alert Notifications (Telegram · Discord · Slack · Webhook)</h2>
+          <span id="notify-stats" class="muted mono">Sent: 0 · Suppressed: 0 · Failed: 0</span>
+        </div>
+        <form id="notify-form" class="ctrl-form" autocomplete="off">
+          <div class="notify-policy">
+            <div class="field-row">
+              <label for="notif-min-level">Minimum Severity</label>
+              <select id="notif-min-level">
+                <option value="CRITICAL">CRITICAL (Recommended — AG-401/402/403)</option>
+                <option value="HIGH">HIGH and above</option>
+                <option value="MEDIUM">MEDIUM and above</option>
+                <option value="LOW">LOW and above</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="notif-cooldown">Dedup Cooldown per (IP, Rule) [sec]</label>
+              <input id="notif-cooldown" type="number" min="10" max="86400" value="300">
+            </div>
+            <label class="check-row">
+              <input id="notif-noisy" type="checkbox">
+              <span>Include high-volume AG-303/AG-304 tarpit events</span>
+            </label>
+          </div>
+
+          <div class="notify-grid">
+            <div class="channel-box">
+              <div class="channel-head">
+                <label class="check-row">
+                  <input id="notif-tg-en" type="checkbox">
+                  <strong>Telegram</strong>
+                </label>
+                <button type="button" class="btn btn-sm btn-ghost notify-test-btn" data-channel="telegram">Test</button>
+              </div>
+              <div class="field-row">
+                <label for="notif-tg-token">Bot Token <span id="notif-tg-badge" class="muted"></span></label>
+                <input id="notif-tg-token" type="password" placeholder="Leave blank to keep existing token">
+              </div>
+              <div class="field-row">
+                <label for="notif-tg-chat">Chat / Channel ID</label>
+                <input id="notif-tg-chat" type="text" placeholder="-1001234567890 or 123456789">
+              </div>
+            </div>
+
+            <div class="channel-box">
+              <div class="channel-head">
+                <label class="check-row">
+                  <input id="notif-dc-en" type="checkbox">
+                  <strong>Discord</strong>
+                </label>
+                <button type="button" class="btn btn-sm btn-ghost notify-test-btn" data-channel="discord">Test</button>
+              </div>
+              <div class="field-row">
+                <label for="notif-dc-url">Webhook URL (HTTPS) <span id="notif-dc-badge" class="muted"></span></label>
+                <input id="notif-dc-url" type="password" placeholder="https://discord.com/api/webhooks/...">
+              </div>
+            </div>
+
+            <div class="channel-box">
+              <div class="channel-head">
+                <label class="check-row">
+                  <input id="notif-sl-en" type="checkbox">
+                  <strong>Slack</strong>
+                </label>
+                <button type="button" class="btn btn-sm btn-ghost notify-test-btn" data-channel="slack">Test</button>
+              </div>
+              <div class="field-row">
+                <label for="notif-sl-url">Incoming Webhook URL (HTTPS) <span id="notif-sl-badge" class="muted"></span></label>
+                <input id="notif-sl-url" type="password" placeholder="https://hooks.slack.com/services/...">
+              </div>
+            </div>
+
+            <div class="channel-box">
+              <div class="channel-head">
+                <label class="check-row">
+                  <input id="notif-wh-en" type="checkbox">
+                  <strong>Generic Webhook</strong>
+                </label>
+                <button type="button" class="btn btn-sm btn-ghost notify-test-btn" data-channel="webhook">Test</button>
+              </div>
+              <div class="field-row">
+                <label for="notif-wh-url">Endpoint URL (HTTPS) <span id="notif-wh-badge" class="muted"></span></label>
+                <input id="notif-wh-url" type="password" placeholder="https://alerts.example.com/hook">
+              </div>
+              <div class="field-row">
+                <label for="notif-wh-token">Optional Bearer Token <span id="notif-wh-tok-badge" class="muted"></span></label>
+                <input id="notif-wh-token" type="password" placeholder="Optional Authorization: Bearer token">
+              </div>
+            </div>
+          </div>
+
+          <div class="notify-actions">
+            <button type="submit" class="btn btn-primary">Save Notification Settings</button>
+            <button type="button" id="notif-test-all" class="btn btn-ghost">Test Enabled Channels</button>
+            <span id="notif-status" class="muted">Stored with 0600 permissions · secrets masked</span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>Active Client Buckets (Shared-NAT Isolated)</h2>
           <span class="muted">Release individual IP or bucket without restarting Shield</span>
         </div>
