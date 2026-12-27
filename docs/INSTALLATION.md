@@ -322,7 +322,28 @@ Create `/etc/logrotate.d/anti-agentic-shield`:
   ```
   Then add `-allow-agent-token-file /etc/anti-agentic-shield/verified-agent.token` to `ExecStart`.
 
-### C. Reverse Proxy / CDN Real-IP Safety
+### C. Crawler Verification (`-crawler-ranges-dir`)
+
+By default a crawler is recognized by its User-Agent alone, which anyone can fake. To require a matching IP, save the ranges each operator publishes. **The file name must be the crawler name**, so save a list once per crawler it covers:
+
+```bash
+sudo mkdir -p /etc/anti-agentic-shield/crawlers && cd /etc/anti-agentic-shield/crawlers
+for bot in googlebot googleother google-inspectiontool storebot-google; do
+  sudo curl -fsSLo $bot.json https://developers.google.com/static/crawling/ipranges/common-crawlers.json
+done
+sudo curl -fsSLo bingbot.json https://www.bing.com/toolbox/bingbot.json
+sudo curl -fsSLo claudebot.json https://claude.com/crawling/bots.json
+sudo curl -fsSLo gptbot.json https://openai.com/gptbot.json
+sudo curl -fsSLo oai-searchbot.json https://openai.com/searchbot.json
+sudo curl -fsSLo chatgpt-user.json https://openai.com/chatgpt-user.json
+sudo curl -fsSLo perplexitybot.json https://www.perplexity.com/perplexitybot.json
+```
+
+Then add `-crawler-ranges-dir /etc/anti-agentic-shield/crawlers` to `ExecStart`. Files are read at startup, so refresh them periodically and restart. Shield refuses to start if a file is invalid, so check new files before replacing the old ones.
+
+Any other automated client claiming a crawler name, **including crawlers you have no file for**, is scored and logged. To avoid harming real crawlers it is not sent a `429` or canary header by Shield, and `404`s alone do not contain it unless other automated clients share its IP. Decoy hits, recon paths, honeytoken replay, attack-tool signatures and privileged-surface sweeps still count towards containment.
+
+### D. Reverse Proxy / CDN Real-IP Safety
 
 - Only enable `-trust-proxy` when Shield listens on `127.0.0.1` behind Nginx (or another trusted proxy that overwrites `X-Forwarded-For` with `$remote_addr`).
 - Never expose Shield directly to the public internet with `-trust-proxy` enabled, as clients could spoof `X-Forwarded-For`.
@@ -496,6 +517,7 @@ sudo rm -f /etc/logrotate.d/anti-agentic-shield
 | `-mimic-config` | `""` | Optional JSON override file for Shadow Twin branding/responses |
 | `-trust-proxy` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` headers (enable only behind trusted reverse proxy) |
 | `-allow-cidrs` | `""` | Comma-separated trusted client IPs/CIDRs that bypass detection & containment |
+| `-crawler-ranges-dir` | `""` | Directory of published crawler IP range files; when set, crawler User-Agents are trusted only from those IPs |
 | `-allow-agent-token-file` | `""` | Restricted file (>=24 chars) for `X-Verified-Agent-Token` authorized agent bypass |
 | `-disable-canary-header` | `false` | Disable passive RFC `Link` canary header injection on suspicious upstream responses |
 | `-siem-log` | `logs/siem-events.jsonl` | ECS 8.11 JSONL output path (empty to disable) |
