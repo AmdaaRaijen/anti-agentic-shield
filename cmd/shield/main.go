@@ -40,6 +40,7 @@ func main() {
 		warmupHost         = flag.String("warmup-host", "", "Optional Host header for -warmup-url (e.g. your-domain.example.com when warming up via 127.0.0.1)")
 		trustProxy         = flag.Bool("trust-proxy", false, "Trust X-Forwarded-For / X-Real-IP headers")
 		allowCIDRs         = flag.String("allow-cidrs", "", "Optional comma-separated trusted client IPs/CIDRs that bypass detection & containment")
+		crawlerRangesDir   = flag.String("crawler-ranges-dir", "", "Optional directory of published crawler IP range files (googlebot.json, bingbot.json, ...); when set, crawler User-Agents are trusted only from those IPs")
 		allowAgentTokFile  = flag.String("allow-agent-token-file", "", "Optional restricted file (>=24 chars) for X-Verified-Agent-Token fast-path bypass")
 		disableCanaryHdr   = flag.Bool("disable-canary-header", false, "Disable passive canary header injection on upstream responses")
 		siemLogPath        = flag.String("siem-log", "logs/siem-events.jsonl", "ECS 8.11 JSONL SIEM output path (empty to disable)")
@@ -91,6 +92,15 @@ func main() {
 		allowList = strings.Split(*allowCIDRs, ",")
 	}
 
+	var crawlerRanges detector.CrawlerRanges
+	if *crawlerRangesDir != "" {
+		crawlerRanges, err = detector.LoadCrawlerRanges(*crawlerRangesDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to load --crawler-ranges-dir: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	det := detector.New(detector.Config{
 		MaxSessions:        *maxSessions,
 		SessionTTL:         *sessionTTL,
@@ -102,6 +112,7 @@ func main() {
 		DeceptionProfile:   string(profile),
 		ContainmentMode:    *mode,
 		AllowCIDRs:         allowList,
+		CrawlerRanges:      crawlerRanges,
 		VerifiedAgentToken: verifiedAgentToken,
 	})
 

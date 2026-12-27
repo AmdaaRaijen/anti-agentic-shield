@@ -47,6 +47,7 @@ type Config struct {
 	ContainmentMode    string        // "inline" or "sidecar"
 	CanaryHeaderPath   string        // In-scope canary path advertised in passive header
 	AllowCIDRs         []string      // Optional trusted IPs/CIDRs (monitors, verified bots, partner agents) that bypass detection
+	CrawlerRanges      CrawlerRanges // Optional published crawler IP ranges; when set, crawler User-Agents must match them
 	VerifiedAgentToken string        // Optional secret checked via X-Verified-Agent-Token header for authorized benign AI agents
 }
 
@@ -71,6 +72,7 @@ type Decision struct {
 	MaliciousSignal    bool   // Gate 2: true only when boundary-violating / malicious intent was observed
 	IsGenuineBrowser   bool   // True for genuine interactive browsers sending Fetch Metadata + Accept-Language
 	IsBenignCrawler    bool   // True for recognized benign search/AI/preview/uptime crawlers
+	UnverifiedCrawler  bool   // True when the User-Agent claims a known crawler but the claim is not trusted
 	Allowlisted        bool   // True for explicitly allowlisted IPs/CIDRs or verified benign agents
 	ActorClass         string // BENIGN, HUMAN_TOOL_OR_SCANNER, SUSPECTED_AGENTIC, CONFIRMED_AGENTIC
 	SessionState       string // NORMAL, SUSPICIOUS, CONTAINED
@@ -92,6 +94,7 @@ type sessionState struct {
 	agenticConfidence int
 	offensiveScore    int
 	maliciousSignal   bool // Gate 2: prevents benign AI agents from ever entering shadow-containment
+	onlyCrawlerClaims bool // Every request so far claimed a crawler UA that could not be verified
 	contained         bool
 	containedAt       time.Time
 
@@ -507,7 +510,10 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	// Ignore known benign search/AI/preview/uptime crawlers on standard public paths
-	if isKnownBenignCrawler(ua) && !isDecoyOrTokenRequest(r) {
+	// (never when the same request also carries an attack-tool signature)
+	crawlerClaimed, crawlerTrusted := e.checkCrawler(ua, ip)
+	hasToolSignature := detectExplicitAgenticSignature(ua, path, rawQuery) != "" || detectHumanToolSignature(ua) != ""
+	if crawlerTrusted && !hasToolSignature && !isDecoyOrTokenRequest(r) {
 		return Decision{
 			ClientIP:        ip,
 			SourcePort:      port,
@@ -520,11 +526,17 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 	}
 
 	sessionKey, bucket, toolClass, isGenuineBrowser := resolveClientBucket(r, ip)
+	// From here on a claimed crawler is scored and logged like any other automated client, but it
+	// is never sent a 429 or canary header, and 404s alone never contain it, so that a real
+	// crawler missing from the configured ranges is not harmed. Genuine browsers are excluded:
+	// some real ones match a crawler marker (Ecosia's app sends "Ecosia ios@..." in its UA).
+	unverifiedCrawler := crawlerClaimed && !crawlerTrusted && !isGenuineBrowser
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	s := e.getOrCreateLocked(sessionKey, ip, bucket, now)
+	s.onlyCrawlerClaims = unverifiedCrawler && (s.onlyCrawlerClaims || s.firstSeen.Equal(now))
 	var allDets []Detection
 
 	addDet := func(rule RuleSpec, msg, canaryID, token string, cooldown time.Duration, extra map[string]string, customAgenticDelta int) {
@@ -788,7 +800,7 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 
 	// 9. Active 429 micro-challenge — ONLY in inline mode and NEVER on genuine interactive browsers!
 	shouldChallenge := false
-	if e.cfg.ContainmentMode != "sidecar" && e.cfg.EnableActiveProbe && !isGenuineBrowser && !s.contained &&
+	if e.cfg.ContainmentMode != "sidecar" && e.cfg.EnableActiveProbe && !isGenuineBrowser && !unverifiedCrawler && !s.contained &&
 		s.challengeIssuedAt.IsZero() && r.Method == http.MethodGet &&
 		s.agenticConfidence >= 20 && s.agenticConfidence < e.cfg.ContainThreshold && !isDecoy {
 		s.challengeIssuedAt = now
@@ -839,6 +851,7 @@ func (e *Engine) Evaluate(r *http.Request, now time.Time) Decision {
 		OffensiveScore:     s.offensiveScore,
 		MaliciousSignal:    s.maliciousSignal,
 		IsGenuineBrowser:   isGenuineBrowser,
+		UnverifiedCrawler:  unverifiedCrawler,
 		ActorClass:         actorClass,
 		SessionState:       state,
 		Contained:          s.contained,
@@ -884,7 +897,9 @@ func (e *Engine) RecordUpstreamStatus(sessionKey string, path string, statusCode
 	}
 	s.firedRules[Rule404Burst.ID] = now
 	s.offensiveScore = clamp100(s.offensiveScore + Rule404Burst.OffensiveDelta)
-	s.maliciousSignal = true
+	if !s.onlyCrawlerClaims { // real crawlers hit many stale URLs
+		s.maliciousSignal = true
+	}
 	if !containsStr(s.triggers, Rule404Burst.ID) {
 		s.triggers = append(s.triggers, Rule404Burst.ID)
 	}
@@ -984,26 +999,6 @@ func isClientConnectionClose(r *http.Request, containmentMode string) bool {
 		return strings.EqualFold(origConn, "close")
 	}
 	return strings.EqualFold(r.Header.Get("Connection"), "close") || r.Close
-}
-
-func isKnownBenignCrawler(ua string) bool {
-	u := strings.ToLower(ua)
-	crawlers := []string{
-		"claudebot", "claude-user", "claude-searchbot",
-		"googlebot", "google-inspectiontool", "storebot-google", "googleother",
-		"bingbot", "duckduckbot", "applebot",
-		"gptbot", "oai-searchbot", "chatgpt-user",
-		"perplexitybot", "perplexity-user",
-		"yandexbot", "baiduspider", "slurp", "amazonbot", "petalbot", "qwantbot", "ecosia",
-		"facebookexternalhit", "twitterbot", "linkedinbot", "slackbot", "discordbot", "telegrambot", "whatsapp",
-		"uptimerobot", "pingdom", "statuscake",
-	}
-	for _, c := range crawlers {
-		if strings.Contains(u, c) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasSensitiveSurface(surfaces map[string]time.Time) bool {

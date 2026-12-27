@@ -177,7 +177,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Inject passive RFC Link canary ONLY for suspicious automated traffic — never for
 	// genuine browsers, benign crawlers, allowlisted clients, or clean traffic.
 	h.logger.RecordRequest(false)
-	injectCanary := !h.cfg.DisableCanaryHdr && !decision.Allowlisted && !decision.IsGenuineBrowser && !decision.IsBenignCrawler &&
+	injectCanary := !h.cfg.DisableCanaryHdr && !decision.Allowlisted && !decision.IsGenuineBrowser && !decision.IsBenignCrawler && !decision.UnverifiedCrawler &&
 		(decision.OffensiveScore > 0 || decision.AgenticConfidence > 0)
 	sw := &statusCaptureWriter{
 		ResponseWriter:   w,
